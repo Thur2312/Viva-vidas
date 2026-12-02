@@ -42,6 +42,18 @@ export const voiceEnv = {
   telephonyProvider: () => env('VOICE_TELEPHONY_PROVIDER').toLowerCase() || 'twilio',
   webhookBase: () => env('VOICE_WEBHOOK_BASE_URL').replace(/\/+$/, ''),
   operatorPhone: () => env('VOICE_OPERATOR_PHONE'),
+  /** Aviso falado ANTES do agente: é uma IA, a conversa pode ser transcrita e dá para pedir uma pessoa. */
+  agentDisclosure: () => env('VOICE_AGENT_DISCLOSURE') || 'Olá! Você está falando com um assistente virtual de inteligência artificial. A conversa poderá ser transcrita para melhorar o atendimento. Se preferir falar com uma pessoa, é só pedir.',
+  /** Duração máxima de uma ligação do agente (TimeLimit do Twilio + timer do gateway). Padrão 600 s, mínimo 30 s. */
+  agentMaxSeconds: () => {
+    const n = Number(env('VOICE_AGENT_MAX_SECONDS'))
+    return Number.isFinite(n) && n > 0 ? Math.max(30, Math.floor(n)) : 600
+  },
+  /** Ligações do agente simultâneas (queued/ringing/in_progress). Padrão 3. */
+  agentMaxConcurrent: () => {
+    const n = Number(env('VOICE_AGENT_MAX_CONCURRENT'))
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 3
+  },
   dncEnabled: () => env('VOICE_DNC_ENABLED').toLowerCase() === 'true',
   windowDefault: () => parseWindowEnv(process.env.VOICE_CALL_WINDOW) ?? DEFAULT_WINDOW,
   recordingRetentionDays: () => days('VOICE_RECORDING_RETENTION_DAYS', 365),

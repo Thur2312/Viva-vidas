@@ -12,7 +12,8 @@ import { PgService } from '../pilot/pg.service'
 import { clearSubjectHooks } from '../pilot/compliance/subject-hooks'
 import { TwilioTelephony } from './telephony/twilio.adapter'
 import { twilioSignature } from './telephony/twilio-signature'
-import { TELEPHONY } from './voice.tokens'
+import { DisabledStt } from './providers/stt'
+import { STT, TELEPHONY } from './voice.tokens'
 import { VoiceModule } from './voice.module'
 
 const SECRET = 'voice-http-secret-' + 'k'.repeat(32)
@@ -31,7 +32,11 @@ class FakeDb {
   consent = true
   settings: any = { tenant: 'alberto', call_window: { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59', tz: 'America/Sao_Paulo' }, dnc_enabled: false, announcement_text: 'Esta ligação pode ser gravada.', announcement_version: 'v1' }
   call: any = null
+  /** Linha devolvida ao buscar a ligação para as instruções do agente (null = não existe). */
+  agentRow: any = { status: 'queued', mode: 'agent', opt_out: false, anonymized_at: null }
   eventInserts = 0
+  /** Quantas ligações do agente aparecem como em andamento (teto de simultâneas). */
+  runningAgentCalls = 0
   seenEvents = new Set<string>()
   async query(text: string, params: any[] = []) {
     const sql = text.replace(/\s+/g, ' ').trim()
@@ -47,6 +52,7 @@ class FakeDb {
     if (/purpose = 'marketing'/.test(sql)) return ok([{ active: null, n: 0 }])
     if (/FROM horizon_agent\.consents WHERE lead_id = \$1 AND purpose = \$2/.test(sql)) return ok(this.consent ? [{ '?column?': 1 }] : [])
     if (/FROM horizon_agent\.voice_calls WHERE lead_id = \$1 AND status IN/.test(sql)) return ok()
+    if (/count\(\*\)::int n FROM horizon_agent\.voice_calls WHERE tenant = \$1 AND mode = 'agent'/.test(sql)) return ok([{ n: this.runningAgentCalls }])
     if (/FROM horizon_agent\.voice_calls WHERE provider = \$1 AND provider_call_sid/.test(sql)) return ok(this.call && params[1] === SID ? [this.call] : [])
     if (/INSERT INTO horizon_agent\.voice_call_events/.test(sql)) {
       const key = `${params[0]}:${params[2] ?? 'x'}`
@@ -54,6 +60,7 @@ class FakeDb {
       this.seenEvents.add(key); this.eventInserts++
       return { rows: [], rowCount: 1 }
     }
+    if (/c\.status, c\.mode, l\.opt_out/.test(sql)) return ok(this.agentRow ? [this.agentRow] : [])
     if (/UPDATE horizon_agent\.voice_calls SET (status = \$2|recording_announced_at)/.test(sql)) return { rows: [], rowCount: 1 }
     if (/FROM horizon_agent\.voice_calls c JOIN horizon_agent\.leads l ON l\.id = c\.lead_id WHERE c\.id = \$1 AND c\.tenant/.test(sql) && /c\.recording_consent, c\.consent_basis/.test(sql))
       return ok([{ id: CALL, lead_id: LEAD, lead_name: 'Fulano', lead_phone: '5583999991234', status: 'completed', transcript_status: 'done', has_recording: true }])
@@ -72,13 +79,15 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
   let db: FakeDb
   let fetchCalls: { url: string; body: URLSearchParams }[]
   let fetchOk = true
+  let sttReady = false
   const http = () => request(app.getHttpServer())
   const tok = (role: 'viewer' | 'manager' | 'owner') => `Bearer ${signAccessToken({ id: USERS[role], tenant: 'alberto', role }, SECRET)}`
   const configure = () => Object.assign(process.env, {
     TWILIO_ACCOUNT_SID: 'AC' + 'b'.repeat(32), TWILIO_AUTH_TOKEN: TOKEN, TWILIO_VOICE_NUMBER: '+5511999990000',
     VOICE_WEBHOOK_BASE_URL: BASE, VOICE_OPERATOR_PHONE: '+5583988887777',
   })
-  const clean = () => { for (const k of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_VOICE_NUMBER', 'VOICE_WEBHOOK_BASE_URL', 'VOICE_OPERATOR_PHONE', 'VOICE_DNC_ENABLED']) delete process.env[k] }
+  const configureAgent = () => { sttReady = true; Object.assign(process.env, { TTS_PROVIDER: 'gemini', GEMINI_API_KEY: 'gem-chave' }) }
+  const clean = () => { for (const k of ['STT_API_KEY', 'ELEVENLABS_API_KEY', 'TTS_PROVIDER', 'GEMINI_API_KEY', 'VOICE_AGENT_DISCLOSURE', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_VOICE_NUMBER', 'VOICE_WEBHOOK_BASE_URL', 'VOICE_OPERATOR_PHONE', 'VOICE_DNC_ENABLED']) delete process.env[k] }
 
   beforeAll(async () => {
     process.env.SECRETKEY = SECRET
@@ -98,6 +107,12 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
     })
       .overrideProvider(PgService).useValue(db)
       .overrideProvider(TELEPHONY).useValue(adapter)
+      // STT alternável: o agente só liga com STT pronto; fora disso o status continua honesto (desativado).
+      .overrideProvider(STT).useValue({
+        id: 'fake',
+        status: () => (sttReady ? { provider: 'fake', configured: true, ready: true, missing: [] } : new DisabledStt().status()),
+        transcribe: async () => ({ segments: [], language: 'pt' }),
+      })
       .compile()
     app = mod.createNestApplication()
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }))
@@ -106,10 +121,11 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
   })
   afterAll(async () => { await app.close(); clearSubjectHooks(); process.env = { ...saved } })
   beforeEach(() => {
-    clean(); fetchCalls = []; fetchOk = true
-    db.queries = []; db.consent = true; db.seenEvents.clear(); db.eventInserts = 0
+    clean(); fetchCalls = []; fetchOk = true; sttReady = false
+    db.queries = []; db.runningAgentCalls = 0; db.consent = true; db.seenEvents.clear(); db.eventInserts = 0
     db.lead = { id: LEAD, phone: '5583999991234', opt_out: false, anonymized_at: null }
     db.settings = { tenant: 'alberto', call_window: { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59', tz: 'America/Sao_Paulo' }, dnc_enabled: false, announcement_text: 'Esta ligação pode ser gravada.', announcement_version: 'v1' }
+    db.agentRow = { status: 'queued', mode: 'agent', opt_out: false, anonymized_at: null }
     db.call = { id: CALL, status: 'queued', provider_call_sid: SID, recording_announced_at: null, recording_consent: false }
   })
 
@@ -223,6 +239,112 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
       configure(); fetchOk = false
       await place().send({ leadId: LEAD }).expect(502)
       expect(db.queries.some((q) => /SET status = 'failed'/.test(q.sql))).toBe(true)
+    })
+  })
+
+  describe('POST /voice/agent-calls (modo agente)', () => {
+    const place = (role: 'viewer' | 'manager' = 'manager') => http().post('/voice/agent-calls').set('Authorization', tok(role))
+
+    it('exige JWT e papel manager; corpo inválido: 400', async () => {
+      await http().post('/voice/agent-calls').send({ leadId: LEAD }).expect(401)
+      await place('viewer').send({ leadId: LEAD }).expect(403)
+      await place().send({ leadId: 'x' }).expect(400)
+    })
+    it('sem STT/TTS/GEMINI_API_KEY: 503 e nada é ligado', async () => {
+      configure(); process.env.SECRETKEY = SECRET
+      // O filtro global esconde o corpo de 5xx; a lista `missing` é conferida no spec de banco.
+      await place().send({ leadId: LEAD }).expect(503)
+      expect(fetchCalls).toHaveLength(0)
+      expect(db.audits().map((a) => a.action)).toContain('voice.call.refused')
+    })
+    it('modo agente envia TimeLimit (VOICE_AGENT_MAX_SECONDS, mínimo 30); modo operador nunca', async () => {
+      configure(); configureAgent()
+      await place().send({ leadId: LEAD }).expect(201)
+      expect(fetchCalls[0].body.get('TimeLimit')).toBe('600')
+      process.env.VOICE_AGENT_MAX_SECONDS = '5'
+      try {
+        fetchCalls = []
+        await place().send({ leadId: LEAD }).expect(201)
+        expect(fetchCalls[0].body.get('TimeLimit')).toBe('30')
+      } finally { delete process.env.VOICE_AGENT_MAX_SECONDS }
+      fetchCalls = []
+      await http().post('/voice/calls').set('Authorization', tok('manager')).send({ leadId: LEAD }).expect(201)
+      expect(fetchCalls[0].body.has('TimeLimit')).toBe(false)
+    })
+    it('limite de ligações simultâneas do agente: 422 limite_de_ligacoes_do_agente, auditado, nada é ligado', async () => {
+      configure(); configureAgent()
+      db.runningAgentCalls = 3
+      const r = await place().send({ leadId: LEAD }).expect(422)
+      expect(r.body.code).toBe('limite_de_ligacoes_do_agente')
+      expect(fetchCalls).toHaveLength(0)
+      expect(db.audits().find((a) => a.action === 'voice.call.refused')!.details).toMatchObject({ code: 'limite_de_ligacoes_do_agente' })
+      process.env.VOICE_AGENT_MAX_CONCURRENT = '4'
+      try { await place().send({ leadId: LEAD }).expect(201) } finally { delete process.env.VOICE_AGENT_MAX_CONCURRENT }
+    })
+    it('número fora do Brasil no modo agente: 422 agente_sem_idioma_no_pais', async () => {
+      configure(); configureAgent()
+      db.lead = { ...db.lead, phone: '4915112345678' }
+      const r = await place().send({ leadId: LEAD }).expect(422)
+      expect(r.body.code).toMatch(/agente_sem_idioma_no_pais|fora_da_janela/)
+    })
+    it('tudo certo: o Twilio liga para o LEAD e a URL de instruções é /agent', async () => {
+      configure(); configureAgent()
+      const r = await place().send({ leadId: LEAD }).expect(201)
+      expect(fetchCalls).toHaveLength(1)
+      expect(fetchCalls[0].body.get('To')).toBe('+5583999991234')
+      expect(fetchCalls[0].body.get('Url')).toBe(`${BASE}/voice/webhooks/twilio/agent?callId=${r.body.id}`)
+      const ins = db.queries.find((q) => /INSERT INTO horizon_agent\.voice_calls/.test(q.sql))!
+      expect(ins.params).toContain('agent')
+      expect(db.audits().find((a) => a.action === 'voice.call.place')!.details).toMatchObject({ mode: 'agent' })
+    })
+  })
+
+  describe('webhook do agente', () => {
+    const path = () => `/voice/webhooks/twilio/agent?callId=${CALL}`
+    const post = (sig?: string) => {
+      const r = http().post(path()).type('form')
+      if (sig) r.set('X-Twilio-Signature', sig)
+      return r.send({ CallSid: SID })
+    }
+    const sig = () => twilioSignature(TOKEN, BASE + path(), { CallSid: SID })
+
+    it('assinatura inválida: 403; callId inválido: 400', async () => {
+      configure(); process.env.SECRETKEY = SECRET
+      await post('AAAA').expect(403)
+      const bad = '/voice/webhooks/twilio/agent?callId=xyz'
+      await http().post(bad).type('form').set('X-Twilio-Signature', twilioSignature(TOKEN, BASE + bad, { CallSid: SID })).send({ CallSid: SID }).expect(400)
+    })
+    it('ligação do agente: aviso de IA + Connect/Stream wss com token', async () => {
+      configure(); process.env.SECRETKEY = SECRET
+      const r = await post(sig()).expect(200)
+      expect(r.headers['content-type']).toMatch(/text\/xml/)
+      expect(r.text).toContain('assistente virtual')
+      expect(r.text).toMatch(/<Stream url="wss:\/\/voz\.exemplo\.test\/voice\/stream\/[0-9a-f-]{36}\.\d+\.[0-9a-f]{64}"/)
+      expect(r.text).not.toContain('?t=')
+      expect(r.text).toContain(CALL)
+    })
+    it('lead em opt-out: desliga (sem Stream)', async () => {
+      configure(); process.env.SECRETKEY = SECRET; db.agentRow = { status: 'queued', mode: 'agent', opt_out: true, anonymized_at: null }
+      const r = (await post(sig()).expect(200)).text
+      expect(r).toContain('<Hangup/>'); expect(r).not.toContain('<Stream')
+    })
+    it('lead anonimizado: desliga', async () => {
+      configure(); process.env.SECRETKEY = SECRET; db.agentRow = { status: 'queued', mode: 'agent', opt_out: false, anonymized_at: new Date() }
+      const r = (await post(sig()).expect(200)).text
+      expect(r).toContain('<Hangup/>'); expect(r).not.toContain('<Stream')
+    })
+    it('ligação do modo operador: desliga', async () => {
+      configure(); process.env.SECRETKEY = SECRET; db.agentRow = { status: 'queued', mode: 'operator', opt_out: false, anonymized_at: null }
+      const r = (await post(sig()).expect(200)).text
+      expect(r).toContain('<Hangup/>'); expect(r).not.toContain('<Stream')
+    })
+    it('ligação já terminada: desliga', async () => {
+      configure(); process.env.SECRETKEY = SECRET; db.agentRow = { status: 'completed', mode: 'agent', opt_out: false, anonymized_at: null }
+      expect((await post(sig()).expect(200)).text).toContain('<Hangup/>')
+    })
+    it('ligação inexistente: desliga', async () => {
+      configure(); process.env.SECRETKEY = SECRET; db.agentRow = null
+      expect((await post(sig()).expect(200)).text).toContain('<Hangup/>')
     })
   })
 

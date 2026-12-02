@@ -39,6 +39,12 @@ export class VoiceController {
     return this.voice.placeCall(dto.leadId, requestCtx(req))
   }
 
+  /** Ligação conduzida pelo agente de voz (IA). Mesmos portões de conformidade da ligação normal. */
+  @Roles('manager') @Post('agent-calls')
+  placeAgent(@Body() dto: PlaceCallDto, @Req() req: any) {
+    return this.voice.placeCall(dto.leadId, requestCtx(req), undefined, new Date(), 'agent')
+  }
+
   @Roles('viewer') @Get('settings')
   getSettings() {
     return this.settings.get()

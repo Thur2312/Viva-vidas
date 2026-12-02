@@ -63,6 +63,14 @@ export class VoiceWebhooksController {
     return this.voice.bridgeInstructions(callId)
   }
 
+  /** Modo agente: o lead atendeu; devolve o aviso de IA + <Connect><Stream>. */
+  @Post(':provider/agent') @HttpCode(200) @Header('Content-Type', 'text/xml; charset=utf-8')
+  async agent(@Param('provider') provider: string, @Query('callId') callId: string, @Req() req: any, @Body() body: Record<string, any>) {
+    this.verify(provider, req, body)
+    if (!UUID.test(callId ?? '')) throw new BadRequestException('callId inválido')
+    return this.voice.agentInstructions(callId)
+  }
+
   /** Perna do lead atendeu: toca o aviso de gravação e o registra como entregue. */
   @Post(':provider/announce') @HttpCode(200) @Header('Content-Type', 'text/xml; charset=utf-8')
   async announce(@Param('provider') provider: string, @Query('callId') callId: string, @Req() req: any, @Body() body: Record<string, any>) {

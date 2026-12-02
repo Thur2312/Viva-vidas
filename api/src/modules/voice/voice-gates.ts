@@ -1,4 +1,5 @@
 import { CallWindow } from './voice.config'
+import { CallPolicy } from './jurisdiction/policies'
 import { CALL_STATUSES, CallStatus, TERMINAL_STATUSES } from './voice.types'
 
 // ───────────────────────── Janela de horário ─────────────────────────
@@ -22,7 +23,7 @@ export function isWithinWindow(now: Date, w: CallWindow): boolean {
 // ───────────────────────── Portões de conformidade ─────────────────────────
 export type GateCode =
   | 'lead_nao_encontrado' | 'lead_anonimizado' | 'contato_bloqueado' | 'sem_consentimento_atendimento'
-  | 'aviso_gravacao_ausente' | 'fora_da_janela' | 'dnc_sem_verificador' | 'dnc_bloqueado' | 'telefone_invalido'
+  | 'aviso_gravacao_ausente' | 'fora_da_janela' | 'dnc_sem_verificador' | 'dnc_bloqueado' | 'telefone_invalido' | 'pais_sem_politica' | 'aviso_ia_ausente' | 'agente_sem_idioma_no_pais'
 
 export interface GateFailure { code: GateCode; message: string }
 
@@ -38,6 +39,11 @@ export interface GateInput {
   /** null = nenhum verificador configurado. */
   dnc: { configured: boolean; blocked?: boolean } | null
   phoneE164: string | null
+  /** Política do país do número; null = país sem política cadastrada (recusa). */
+  policy: CallPolicy | null
+  mode: 'operator' | 'agent'
+  /** Texto do aviso de IA falado no modo agente. */
+  aiDisclosureText?: string
 }
 
 const MSG: Record<GateCode, string> = {
@@ -50,6 +56,9 @@ const MSG: Record<GateCode, string> = {
   dnc_sem_verificador: 'A checagem de "Não Perturbe" está ligada, mas nenhum verificador está configurado. Ligação recusada por segurança.',
   dnc_bloqueado: 'Número presente na lista de "Não Perturbe".',
   telefone_invalido: 'O telefone do lead é inválido.',
+  aviso_ia_ausente: 'O país deste número exige aviso de que a conversa é com IA, mas o texto do aviso não está configurado. Ligação recusada por segurança.',
+  agente_sem_idioma_no_pais: 'O agente de voz ainda só fala português do Brasil: não há idioma configurado para o país deste número. Use o modo operador.',
+  pais_sem_politica: 'Não há política de ligação cadastrada para o país deste número. Ligação recusada por segurança.',
 }
 export const gateMessage = (c: GateCode) => MSG[c]
 
@@ -65,7 +74,12 @@ export function evaluateGates(i: GateInput): GateFailure | null {
   if (!i.hasAtendimentoConsent) return fail('sem_consentimento_atendimento')
   if (!i.announcementText || !i.announcementText.trim()) return fail('aviso_gravacao_ausente')
   if (!i.phoneE164) return fail('telefone_invalido')
-  if (!isWithinWindow(i.now, i.window)) return fail('fora_da_janela')
+  if (!i.policy) return fail('pais_sem_politica')
+  if (i.mode === 'agent' && !i.policy.agentLanguage) return fail('agente_sem_idioma_no_pais')
+  if (i.mode === 'agent' && i.policy.requireAiDisclosure && !i.aiDisclosureText?.trim()) return fail('aviso_ia_ausente')
+  // Exige AMBAS as janelas: a da política do país e a do painel (o painel só pode restringir, nunca relaxar).
+  if (!isWithinWindow(i.now, i.policy.window) || !isWithinWindow(i.now, i.window)) return fail('fora_da_janela')
+  // `policy.requiresDncCheck` é só exposto: DNC por país fica para tarefa futura (sem verificador real); o portão segue `dncEnabled`.
   if (i.dncEnabled) {
     if (!i.dnc || !i.dnc.configured) return fail('dnc_sem_verificador')
     if (i.dnc.blocked !== false) return fail('dnc_bloqueado') // só `blocked === false` libera

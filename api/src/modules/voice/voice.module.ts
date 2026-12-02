@@ -12,6 +12,7 @@ import { VoiceController } from './voice.controller'
 import { VoiceWebhooksController } from './voice-webhooks.controller'
 import { VoiceService } from './voice.service'
 import { VoiceSettingsService } from './voice-settings.service'
+import { VoiceStreamGateway } from './stream/voice-stream.gateway'
 
 /**
  * Voz / VoIP. Reaproveita Consent/Audit do PilotModule; usa o PgService compartilhado (PgModule, um único pool)
@@ -21,7 +22,7 @@ import { VoiceSettingsService } from './voice-settings.service'
   imports: [PilotModule, PgModule],
   controllers: [VoiceController, VoiceWebhooksController],
   providers: [
-    CryptoService, VoiceService, VoiceSettingsService,
+    CryptoService, VoiceService, VoiceSettingsService, VoiceStreamGateway,
     // Sem credenciais, cada adaptador reporta "não configurado" e falha fechado.
     {
       provide: TELEPHONY,
