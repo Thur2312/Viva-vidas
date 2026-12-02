@@ -1,5 +1,5 @@
 import { ProviderStatus } from '../voice.types'
-import { ParsedRecording, ParsedStatus, PlaceCallRequest, PlacedCall, ProviderCallInfo, ProviderNotConfiguredError, TelephonyAdapter } from './telephony.types'
+import { AgentInstructionsInput, ParsedRecording, ParsedStatus, PlaceCallRequest, PlacedCall, ProviderCallInfo, ProviderNotConfiguredError, TelephonyAdapter } from './telephony.types'
 
 /** Padrão sem chaves: tudo falha fechado e o status diz honestamente "não configurado". */
 export class DisabledTelephony implements TelephonyAdapter {
@@ -20,5 +20,7 @@ export class DisabledTelephony implements TelephonyAdapter {
   buildBridgeInstructions(): string { return this.no() }
   buildAnnouncementInstructions(): string { return this.no() }
   buildHangupInstructions(): string { return this.no() }
+  buildAgentInstructions(_i: AgentInstructionsInput): string { return this.no() }
+  async transferToNumber(_s: string, _p: string, _a: string): Promise<void> { return this.no() }
   callerId(): string { return '' }
 }

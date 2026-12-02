@@ -2,7 +2,7 @@ import { createHmac } from 'crypto'
 import { twilioSignature, validateTwilioSignature } from './twilio-signature'
 import { TwilioTelephony } from './twilio.adapter'
 import { DisabledTelephony } from './disabled.telephony'
-import { ProviderNotConfiguredError } from './telephony.types'
+import { ProviderError, ProviderNotConfiguredError } from './telephony.types'
 
 const TOKEN = 'token-de-teste-0000'
 const URL_ = 'https://voz.exemplo.test/voice/webhooks/twilio/status'
@@ -111,7 +111,54 @@ describe('TwilioTelephony', () => {
   })
 })
 
+describe('TwilioTelephony: agente e transferência', () => {
+  const saved = { ...process.env }
+  afterEach(() => { process.env = { ...saved } })
+  const configure = () => Object.assign(process.env, { TWILIO_ACCOUNT_SID: 'AC' + 'b'.repeat(32), TWILIO_AUTH_TOKEN: TOKEN, TWILIO_VOICE_NUMBER: '+5511999990000' })
+  const SID = 'CA' + 'f'.repeat(32)
+
+  it('buildAgentInstructions: Say pt-BR + Connect/Stream + Parameter callId, com escape XML', () => {
+    const t = new TwilioTelephony()
+    const x = t.buildAgentInstructions({ announceText: 'Esta ligação é <gravada> & "monitorada"', streamUrl: 'wss://voz.exemplo.test/stream?a=1&b=2', callId: 'id&1' })
+    expect(x).toContain('<Say language="pt-BR">Esta ligação é &lt;gravada&gt; &amp; &quot;monitorada&quot;</Say>')
+    expect(x).toContain('<Connect><Stream url="wss://voz.exemplo.test/stream?a=1&amp;b=2">')
+    expect(x).toContain('<Parameter name="callId" value="id&amp;1"/>')
+    expect(x).toContain('</Stream></Connect></Response>')
+  })
+
+  it('transferToNumber: POST Calls/{sid}.json com Twiml contendo Say e Dial (escapado)', async () => {
+    configure()
+    const calls: any[] = []
+    const t = new TwilioTelephony(async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200 } })
+    await t.transferToNumber(SID, '+5583988887777', 'Transferindo <você> & aguarde')
+    const c = calls[0]
+    expect(c.url).toBe(`https://api.twilio.com/2010-04-01/Accounts/AC${'b'.repeat(32)}/Calls/${SID}.json`)
+    expect(c.init.method).toBe('POST')
+    const twiml = new URLSearchParams(c.init.body).get('Twiml')!
+    expect(twiml).toContain('<Say language="pt-BR">Transferindo &lt;você&gt; &amp; aguarde</Say>')
+    expect(twiml).toContain('<Dial callerId="+5511999990000">+5583988887777</Dial>')
+  })
+
+  it('transferToNumber: HTTP não-OK lança ProviderError sem vazar corpo', async () => {
+    configure()
+    const t = new TwilioTelephony(async () => ({ ok: false, status: 400, json: async () => ({ message: 'segredo' }) }))
+    const p = t.transferToNumber(SID, '+5583988887777', 'x')
+    await expect(p).rejects.toBeInstanceOf(ProviderError)
+    await expect(p).rejects.toThrow(/HTTP 400/)
+  })
+
+  it('sem configuração, transferToNumber falha fechado', async () => {
+    for (const k of ['TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_VOICE_NUMBER']) delete process.env[k]
+    await expect(new TwilioTelephony().transferToNumber(SID, '+1', 'x')).rejects.toBeInstanceOf(ProviderNotConfiguredError)
+  })
+})
+
 describe('DisabledTelephony', () => {
+  it('agente e transferência falham fechado', async () => {
+    const d = new DisabledTelephony()
+    expect(() => d.buildAgentInstructions({ announceText: 'a', streamUrl: 'wss://x', callId: 'c' })).toThrow(ProviderNotConfiguredError)
+    await expect(d.transferToNumber('CA1', '+1', 'x')).rejects.toBeInstanceOf(ProviderNotConfiguredError)
+  })
   it('tudo falha fechado', async () => {
     const d = new DisabledTelephony()
     expect(d.status().ready).toBe(false)
