@@ -46,6 +46,8 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
   private readonly active = new Set<string>()
   /** Frase de preenchimento pré-sintetizada (voz do painel). Trocável nos testes. */
   fillers = new FillerAudioCache()
+  /** Áudio das respostas prontas, compartilhado por todas as ligações do processo. */
+  private readonly cannedAudio = new Map<string, Buffer[]>()
 
   constructor(
     private readonly httpHost: HttpAdapterHost,
@@ -155,6 +157,7 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
         stt: this.stt,
         learnedPrompt: learned,
         fillerAudio: this.fillers.get(),
+        cannedAudio: this.cannedAudio,
         onHandoff: (reason: HandoffReason) => {
           // Sem transferência (false) ou com erro: encerra o stream (a ligação cai) em vez de ficar muda.
           Promise.resolve().then(() => this.voice.handoffCall(callId, reason))

@@ -14,6 +14,9 @@ export const VOICE_SYSTEM_PROMPT = [
   'Não invente preços, coberturas, prazos nem promessas: se não souber, diga que um corretor confirma. Nunca diga que é garantido ou grátis.',
 ].join(' ')
 
+/** Só as últimas falas vão ao modelo: menos tokens por turno e primeira palavra mais rápida. */
+export const MAX_HISTORY_TURNS = 12
+
 export class GeminiNotConfiguredError extends Error {
   constructor() { super('Gemini não configurado: GEMINI_API_KEY') }
 }
@@ -42,7 +45,7 @@ export class GeminiReplyGenerator implements ReplyGenerator {
     if (!key) throw new GeminiNotConfiguredError()
     const model = this.model()
     const contents = [
-      ...history.map((t) => ({ role: t.role === 'agente' ? 'model' : 'user', parts: [{ text: t.text }] })),
+      ...history.slice(-MAX_HISTORY_TURNS).map((t) => ({ role: t.role === 'agente' ? 'model' : 'user', parts: [{ text: t.text }] })),
       { role: 'user', parts: [{ text: userText }] },
     ]
     const generationConfig: Record<string, unknown> = {
