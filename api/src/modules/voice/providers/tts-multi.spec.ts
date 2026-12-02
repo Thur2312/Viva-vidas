@@ -1,9 +1,9 @@
-import { DynamicTts, GeminiTts, GoogleTts, OpenAiTts, resolveTts, ttsProviderId, TtsNotConfiguredError } from './tts'
+import { DynamicTts, GeminiTts, GoogleTts, LocalTts, OpenAiTts, resolveTts, ttsProviderId, TtsNotConfiguredError } from './tts'
 import { downsample24kTo8k, pcm24kToMulaw8k, stripWavHeader } from '../agent/audio/pcm'
 import { ProviderStreamTts, resolveStreamTts } from '../agent/adapters/provider-stream-tts'
 import { ElevenLabsStreamTts } from '../agent/adapters/elevenlabs-stream-tts'
 
-const KEYS = ['TTS_PROVIDER', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_TTS_API_KEY', 'ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID', 'GEMINI_TTS_VOICE', 'GOOGLE_TTS_VOICE']
+const KEYS = ['TTS_PROVIDER', 'GEMINI_API_KEY', 'OPENAI_API_KEY', 'GOOGLE_TTS_API_KEY', 'ELEVENLABS_API_KEY', 'ELEVENLABS_VOICE_ID', 'GEMINI_TTS_VOICE', 'GOOGLE_TTS_VOICE', 'VOICESTUDIO_URL', 'VOICESTUDIO_API_KEY', 'VOICESTUDIO_VOICE']
 const saved: Record<string, string | undefined> = {}
 beforeEach(() => { for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k] } })
 afterEach(() => { for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k] } })
@@ -109,6 +109,62 @@ describe('provedores devolvem μ-law 8 kHz', () => {
   it('HTTP de erro não vaza o corpo', async () => {
     process.env.OPENAI_API_KEY = 'k'
     await expect(new OpenAiTts(async () => ({ ok: false, status: 401, text: async () => 'segredo' })).synthesize('oi')).rejects.toThrow('HTTP 401')
+  })
+})
+
+describe('provedor local (VoiceStudio)', () => {
+  const pcmAb = () => { const p = pcm24k(); return p.buffer.slice(p.byteOffset, p.byteOffset + p.length) }
+
+  it('ttsProviderId aceita local e o status pede só VOICESTUDIO_URL', () => {
+    process.env.TTS_PROVIDER = 'local'
+    expect(ttsProviderId()).toBe('local')
+    expect(resolveTts().status()).toMatchObject({ provider: 'local', ready: false, missing: ['VOICESTUDIO_URL'] })
+  })
+
+  it('sem URL falha fechado e não chama a rede', async () => {
+    const f = jest.fn()
+    await expect(new LocalTts(f).synthesize('oi')).rejects.toBeInstanceOf(TtsNotConfiguredError)
+    expect(f).not.toHaveBeenCalled()
+  })
+
+  it('URL inválida conta como não configurada', async () => {
+    for (const u of ['ftp://x', 'http://user:pass@x', 'lixo']) {
+      process.env.VOICESTUDIO_URL = u
+      const f = jest.fn()
+      await expect(new LocalTts(f).synthesize('oi')).rejects.toBeInstanceOf(TtsNotConfiguredError)
+      expect(new LocalTts(f).status().ready).toBe(false)
+      expect(f).not.toHaveBeenCalled()
+    }
+  })
+
+  it('POST em /v1/audio/speech, pede pcm, sem Authorization sem chave, e devolve μ-law 8 kHz', async () => {
+    process.env.VOICESTUDIO_URL = 'http://127.0.0.1:8000//'
+    const f = jest.fn(ok(pcmAb(), true))
+    const r = await new LocalTts(f).synthesize('Olá')
+    expect(r.mime).toBe('audio/basic')
+    expect(r.audio).toEqual(pcm24kToMulaw8k(pcm24k()))
+    const [url, init] = f.mock.calls[0] as any
+    expect(url).toBe('http://127.0.0.1:8000/v1/audio/speech')
+    expect(init.headers.authorization).toBeUndefined()
+    expect(JSON.parse(init.body)).toMatchObject({ model: 'omnivoice', input: 'Olá', voice: 'default', response_format: 'pcm', language: 'pt' })
+  })
+
+  it('com chave e voz envia Bearer e a voz escolhida', async () => {
+    process.env.VOICESTUDIO_URL = 'https://voz.exemplo.test'
+    process.env.VOICESTUDIO_API_KEY = 'vs-key'
+    process.env.VOICESTUDIO_VOICE = 'maria'
+    const f = jest.fn(ok(pcmAb(), true))
+    await new LocalTts(f).synthesize('Olá')
+    const [, init] = f.mock.calls[0] as any
+    expect(init.headers.authorization).toBe('Bearer vs-key')
+    expect(JSON.parse(init.body).voice).toBe('maria')
+  })
+
+  it('HTTP 500 lança sem vazar o corpo', async () => {
+    process.env.VOICESTUDIO_URL = 'http://localhost:8000'
+    const msg = await new LocalTts(async () => ({ ok: false, status: 500, text: async () => 'segredo' })).synthesize('oi').then(() => '', (e: Error) => e.message)
+    expect(msg).toBe('VoiceStudio TTS respondeu HTTP 500')
+    expect(msg).not.toContain('segredo')
   })
 })
 

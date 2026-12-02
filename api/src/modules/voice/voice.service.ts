@@ -17,9 +17,16 @@ import { DNC_CHECKER, DncChecker, STT, TELEPHONY, TTS } from './voice.tokens'
 import { VoiceSettingsService } from './voice-settings.service'
 import { evaluateGates, GateFailure, isTerminal, nextStatus } from './voice-gates'
 import { missingOf, toE164, voiceEnv } from './voice.config'
+import { policyFor } from './jurisdiction/jurisdiction'
+import { signStreamToken } from './stream/stream-token'
+import { buildStreamUrl } from './stream/stream-path'
 import { CALL_STATUSES, CallStatus, TranscriptSegment } from './voice.types'
 
+import type { HandoffReason } from './agent/agent.types'
+
 const DAY = 86_400_000
+/** Motivos aceitos na auditoria da passagem ao humano; qualquer outro valor vira 'erro' (nunca texto livre). */
+const HANDOFF_REASONS: readonly HandoffReason[] = ['sensivel', 'portao_falhou', 'nao_entendeu', 'pedido_do_lead', 'erro']
 const ACTIVE_WINDOW_MS = 15 * 60_000
 
 /** Estados de origem que ainda aceitam a transição para `incoming` (SQL atômico, sem corrida entre webhooks). */
@@ -77,10 +84,15 @@ export class VoiceService implements OnModuleInit {
     await this.audit.log({ ...ctx, action: 'voice.call.refused', entity: 'lead', entityId: leadId, details: { code, provider: this.telephony.id } }, db).catch(() => undefined)
   }
 
-  async placeCall(leadId: string, ctx: RequestCtx, db: Db = this.pg, now = new Date()) {
+  async placeCall(leadId: string, ctx: RequestCtx, db: Db = this.pg, now = new Date(), mode: 'operator' | 'agent' = 'operator') {
     // 1) provedor e infraestrutura: 503 se faltar algo
     const tel = this.telephony.status()
-    const missing = [...tel.missing, ...missingOf(['VOICE_WEBHOOK_BASE_URL', 'VOICE_OPERATOR_PHONE'])]
+    // Modo agente: além da telefonia, precisa de STT, TTS e LLM prontos e de SECRETKEY (token do WebSocket).
+    // VOICE_OPERATOR_PHONE continua exigido: é para onde a ligação vai quando o agente passa ao humano.
+    const agentMissing = mode === 'agent'
+      ? [...(this.stt.status().ready ? [] : ['STT']), ...(this.tts.status().ready ? [] : ['TTS']), ...missingOf(['GEMINI_API_KEY', 'SECRETKEY'])]
+      : []
+    const missing = [...tel.missing, ...missingOf(['VOICE_WEBHOOK_BASE_URL', 'VOICE_OPERATOR_PHONE']), ...agentMissing]
     if (!tel.ready || missing.length) {
       await this.refuse(ctx, 'provedor_nao_configurado', leadId, db)
       throw new ServiceUnavailableException({ code: 'provedor_nao_configurado', message: 'A telefonia ainda não está configurada.', missing })
@@ -95,13 +107,14 @@ export class VoiceService implements OnModuleInit {
     const lead = (await db.query(`SELECT id, phone, opt_out, anonymized_at FROM horizon_agent.leads WHERE id = $1 AND tenant = $2`, [leadId, voiceEnv.tenant()])).rows[0] ?? null
     const s = await this.settings.get(db)
     const phoneE164 = lead && !String(lead.phone).startsWith('anon:') ? toE164(lead.phone) : null
+    const policy = phoneE164 ? policyFor(phoneE164) : null
     let dnc: { configured: boolean; blocked?: boolean } | null = null
     const canContact = lead ? await this.consents.canContact(lead, db) : null
     const hasConsent = lead ? await this.consents.hasActive(lead.id, 'atendimento', db) : false
     // DNC só é consultado se todo o resto já passou (evita consulta externa desnecessária com o número).
     let gate: GateFailure | null = evaluateGates({
       lead, canContact, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
-      dncEnabled: false, dnc: null, phoneE164,
+      dncEnabled: false, dnc: null, phoneE164, policy, mode, aiDisclosureText: voiceEnv.agentDisclosure(),
     })
     if (!gate && s.dncEnabled) {
       if (!this.dnc?.isConfigured()) dnc = { configured: false }
@@ -110,7 +123,7 @@ export class VoiceService implements OnModuleInit {
       }
       gate = evaluateGates({
         lead, canContact, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
-        dncEnabled: true, dnc, phoneE164,
+        dncEnabled: true, dnc, phoneE164, policy, mode, aiDisclosureText: voiceEnv.agentDisclosure(),
       })
     }
     if (gate) {
@@ -128,17 +141,33 @@ export class VoiceService implements OnModuleInit {
       throw new UnprocessableEntityException({ code: 'ligacao_em_andamento', message: 'Já existe uma ligação em andamento para este lead.' })
     }
 
+    // 3b) teto de ligações simultâneas do agente (custo de STT/LLM/TTS): recusa ao atingir
+    if (mode === 'agent') {
+      const running = await db.query(
+        `SELECT count(*)::int n FROM horizon_agent.voice_calls WHERE tenant = $1 AND mode = 'agent' AND status IN ('queued','ringing','in_progress') AND requested_at > $2`,
+        [voiceEnv.tenant(), new Date(now.getTime() - ACTIVE_WINDOW_MS)],
+      )
+      if (Number(running.rows[0]?.n ?? 0) >= voiceEnv.agentMaxConcurrent()) {
+        await this.refuse(ctx, 'limite_de_ligacoes_do_agente', leadId, db)
+        throw new UnprocessableEntityException({ code: 'limite_de_ligacoes_do_agente', message: 'Há ligações do agente demais em andamento. Tente de novo quando alguma terminar.' })
+      }
+    }
+
     // 4) registra e liga
     const callId = randomUUID()
     await db.query(
-      `INSERT INTO horizon_agent.voice_calls (id, tenant, lead_id, direction, operator_user_id, provider, status, announcement_version)
-       VALUES ($1, $2, $3, 'outbound', $4, $5, 'queued', $6)`,
-      [callId, voiceEnv.tenant(), leadId, ctx.actor, this.telephony.id, s.announcementVersion],
+      `INSERT INTO horizon_agent.voice_calls (id, tenant, lead_id, direction, operator_user_id, provider, status, announcement_version, mode)
+       VALUES ($1, $2, $3, 'outbound', $4, $5, 'queued', $6, $7)`,
+      [callId, voiceEnv.tenant(), leadId, ctx.actor, this.telephony.id, s.announcementVersion, mode],
     )
     const base = `${voiceEnv.webhookBase()}/voice/webhooks/${this.telephony.id}`
     try {
       const placed = await this.telephony.placeCall({
-        callId, operatorPhone, leadPhone: phoneE164!, instructionsUrl: `${base}/bridge?callId=${callId}`, statusUrl: `${base}/status`,
+        // Modo agente: a perna 1 já é o LEAD (o Twilio liga para `operatorPhone`); não há ponte com operador.
+        callId, operatorPhone: mode === 'agent' ? phoneE164! : operatorPhone, leadPhone: phoneE164!,
+        instructionsUrl: `${base}/${mode === 'agent' ? 'agent' : 'bridge'}?callId=${callId}`, statusUrl: `${base}/status`,
+        // Teto de duração só no modo agente (o operador conversa sem limite do sistema).
+        ...(mode === 'agent' ? { timeLimitSec: voiceEnv.agentMaxSeconds() } : {}),
       })
       await db.query(`UPDATE horizon_agent.voice_calls SET provider_call_sid = $2 WHERE id = $1`, [callId, placed.providerCallSid])
     } catch (e: any) {
@@ -147,7 +176,7 @@ export class VoiceService implements OnModuleInit {
       if (e instanceof ProviderNotConfiguredError) throw new ServiceUnavailableException({ code: 'provedor_nao_configurado', message: 'A telefonia ainda não está configurada.', missing: e.missing })
       throw new BadGatewayException({ code: 'erro_do_provedor', message: 'O provedor de telefonia recusou ou não respondeu. Nada foi cobrado do lead.' })
     }
-    await this.audit.log({ ...ctx, action: 'voice.call.place', entity: 'voice_call', entityId: callId, details: { provider: this.telephony.id, leadId, announcementVersion: s.announcementVersion } }, db)
+    await this.audit.log({ ...ctx, action: 'voice.call.place', entity: 'voice_call', entityId: callId, details: { provider: this.telephony.id, leadId, mode, announcementVersion: s.announcementVersion } }, db)
     return { id: callId, status: 'queued' as CallStatus }
   }
 
@@ -245,6 +274,90 @@ export class VoiceService implements OnModuleInit {
     return this.telephony.buildBridgeInstructions({
       leadPhone: phone, callerId: this.telephony.callerId(), recordingCallbackUrl: `${base}/recording`, announceUrl: `${base}/announce?callId=${callId}`, record: true,
     })
+  }
+
+  /** Ligação do agente atendida pelo lead: aviso de IA + Media Stream. Qualquer dúvida => desliga. Sem gravação. */
+  async agentInstructions(callId: string, db: Db = this.pg): Promise<string> {
+    const row = (await db.query(
+      `SELECT c.status, c.mode, l.opt_out, l.anonymized_at FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id WHERE c.id = $1 AND c.tenant = $2`,
+      [callId, voiceEnv.tenant()],
+    )).rows[0]
+    const s = await this.settings.get(db)
+    const base = voiceEnv.webhookBase()
+    if (!row || row.mode !== 'agent' || isTerminal(row.status) || row.opt_out || row.anonymized_at || !s.announcementConfigured || !base) {
+      return this.telephony.buildHangupInstructions()
+    }
+    let token: string
+    try { token = signStreamToken(callId) } catch { return this.telephony.buildHangupInstructions() } // sem SECRETKEY: falha fechado
+    await db.query(
+      `UPDATE horizon_agent.voice_calls SET answered_at = coalesce(answered_at, now()), recording_announced_at = coalesce(recording_announced_at, now()),
+         recording_consent = false, consent_basis = $3, announcement_version = $4 WHERE id = $1 AND tenant = $2`,
+      [callId, voiceEnv.tenant(), `aviso_ia:${s.announcementVersion}`, s.announcementVersion],
+    )
+    return this.telephony.buildAgentInstructions({
+      announceText: voiceEnv.agentDisclosure(), callId,
+      streamUrl: buildStreamUrl(base, token),
+    })
+  }
+
+  /**
+   * Reivindica o stream da ligação (token de USO ÚNICO): UPDATE atômico que só vence uma vez, para ligação
+   * `agent` do tenant ainda ativa. Devolve o `provider_call_sid` (pode ser null) ou null se recusada.
+   */
+  async claimAgentStream(callId: string, db: Db = this.pg): Promise<{ providerCallSid: string | null } | null> {
+    const r = await db.query(
+      `UPDATE horizon_agent.voice_calls SET stream_opened_at = now()
+       WHERE id = $1 AND tenant = $2 AND mode = 'agent' AND stream_opened_at IS NULL
+         AND status NOT IN ('completed','busy','no_answer','failed','canceled')
+       RETURNING provider_call_sid`,
+      [callId, voiceEnv.tenant()],
+    )
+    return r.rowCount ? { providerCallSid: r.rows[0]?.provider_call_sid ?? null } : null
+  }
+
+  /** Consulta (sem reivindicar) a ligação do agente ainda ativa. Usada na passagem ao humano. */
+  async agentCallForStream(callId: string, db: Db = this.pg): Promise<{ providerCallSid: string | null } | null> {
+    const row = (await db.query(
+      `SELECT status, mode, provider_call_sid FROM horizon_agent.voice_calls WHERE id = $1 AND tenant = $2`, [callId, voiceEnv.tenant()],
+    )).rows[0]
+    return row && row.mode === 'agent' && !isTerminal(row.status) ? { providerCallSid: row.provider_call_sid ?? null } : null
+  }
+
+  /** O agente passou ao humano: transfere a ligação em curso ao telefone do operador. Audita só o motivo; nunca derruba. */
+  async handoffCall(callId: string, reason: string, db: Db = this.pg): Promise<boolean> {
+    const motivo: HandoffReason = (HANDOFF_REASONS as readonly string[]).includes(reason) ? (reason as HandoffReason) : 'erro'
+    let call: { providerCallSid: string | null } | null = null
+    try { call = await this.agentCallForStream(callId, db) } catch { this.log.error('Passagem ao humano: consulta falhou') }
+    const phone = toE164(voiceEnv.operatorPhone())
+    let transferred = false
+    if (call?.providerCallSid && phone) {
+      try {
+        await this.telephony.transferToNumber(call.providerCallSid, phone, 'Um momento, vou transferir você para um atendente.')
+        transferred = true
+      } catch { this.log.error('Transferência ao humano falhou') }
+    }
+    // Uma linha só, com o desfecho: o gateway encerra o stream quando `transferred` é false.
+    await this.audit.log({ action: 'voice.agent.handoff', actor: SYSTEM_CTX.actor, entity: 'voice_call', entityId: callId, details: { reason: motivo, transferred } }, db).catch(() => undefined)
+    return transferred
+  }
+
+  /** Guarda a conversa do agente como transcrição (cifrada, mesmo caminho da gravação). Sem texto no log. */
+  async saveAgentTranscript(callId: string, turns: { role: 'lead' | 'agente'; text: string }[], db: Db = this.pg): Promise<void> {
+    if (!turns.length) return
+    // Posse da ligação (tenant) e lead NÃO anonimizado antes de gravar qualquer coisa (LGPD: sem transcrição após a eliminação).
+    const own = await db.query(
+      `SELECT 1 FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id WHERE c.id = $1 AND c.tenant = $2 AND l.anonymized_at IS NULL`,
+      [callId, voiceEnv.tenant()],
+    )
+    if (!own.rowCount) return
+    const segments: TranscriptSegment[] = turns.map((t) => ({ start: null, end: null, speaker: t.role, text: t.text }))
+    const flag = flagSensitive(segments.map((x) => x.text).join(' '))
+    await db.query(
+      `INSERT INTO horizon_agent.voice_transcripts (call_id, segments_enc, language, provider, contains_sensitive) VALUES ($1, $2, 'pt', 'agent_live', $3)
+       ON CONFLICT (call_id) DO UPDATE SET segments_enc = excluded.segments_enc, contains_sensitive = excluded.contains_sensitive`,
+      [callId, this.crypto.encrypt(JSON.stringify(segments)), flag.containsSensitive],
+    )
+    await db.query(`UPDATE horizon_agent.voice_calls SET transcript_status = 'done' WHERE id = $1 AND tenant = $2`, [callId, voiceEnv.tenant()])
   }
 
   /** Quando o LEAD atende: toca o aviso e sinaliza (no banco) que ele foi entregue. Sem aviso => desliga a perna. */

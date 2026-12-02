@@ -182,3 +182,96 @@ Os tetos somam mais que o total de propósito: os p95 não se somam; o que manda
 - Nenhum `DncChecker` real. Com Não Perturbe ligado e sem verificador, tudo é recusado de propósito.
 - O PgService do módulo tem um pool próprio (o `PilotModule` não exporta o dele).
 - Transcrição roda em `setImmediate` no mesmo processo: se o processo cair no meio, a ligação fica `pending` (sem reprocessamento automático).
+
+## 10. Modo agente (Twilio Media Stream)
+
+Segundo modo de ligação, além do click-to-call da seção 2: o **agente de IA conversa com o lead** sem operador na linha. Construído em 2026-12-02 e, como o resto do módulo, **testado só com dublês** (10.3). Desenho da plataforma: `docs/superpowers/specs/2026-12-02-horizon-agentes-plataforma-design.md`.
+
+### 10.1 Fluxo da ligação
+
+1. Gestor chama `POST /voice/agent-calls` (papel manager). Passa pelos **mesmos portões** da seção 4, mais `agente_sem_idioma_no_pais` e `aviso_ia_ausente` (10.4), e pelo teto de ligações simultâneas (10.7). Cria `voice_calls` com `mode='agent'`.
+2. O Twilio liga **ao lead** (não ao operador) com `Url = {base}/voice/webhooks/twilio/agent?callId=…`.
+3. O webhook `/agent` (só assinatura) devolve TwiML: fala o **aviso de IA** (`VOICE_AGENT_DISCLOSURE`) e abre `<Connect><Stream>` para `wss://<base>/voice/stream/<token>`. O `<Stream url>` do Twilio **não aceita query string**, por isso o token vai no **caminho** (e o prefixo de caminho de `VOICE_WEBHOOK_BASE_URL`, se houver, faz parte dele). O token é HMAC com validade de **5 minutos** e de **uso único**; sem `SECRETKEY` o modo agente se desliga (falha fechado).
+4. O gateway WebSocket (`voice/stream/voice-stream.gateway.ts`) valida o token e **reivindica** a ligação (`UPDATE … SET stream_opened_at = now() … WHERE stream_opened_at IS NULL`, atômico) **antes do handshake**; qualquer falha (token, ligação inexistente/terminada, segunda abertura, erro de banco) vira 401 e o socket é destruído. No evento `start`, o `callSid` do Twilio precisa ser o `provider_call_sid` da ligação; se divergir, o socket é fechado.
+5. Em cada turno: **VAD** detecta o fim da fala, **STT em lote** transcreve, o **portão de texto** (dado sensível) filtra, o **Gemini** responde, o **TTS** sintetiza e o áudio volta ao Twilio. **Barge-in**: se o lead fala por cima, o turno em curso (LLM/TTS) é abortado e o áudio pendente é limpo.
+6. **Passagem ao humano** (pedido do lead, 2 falas ininteligíveis, erro, dado sensível): `handoffCall` redireciona a ligação pelo Twilio (`transferToNumber`) para o **telefone do operador** (`VOICE_OPERATOR_PHONE`). Só motivos de uma lista fechada são auditados (com o desfecho `transferred`); o resto vira `erro`. Se a transferência **falha**, o gateway fecha o socket (o `<Connect><Stream>` termina e a ligação cai) em vez de deixar o agente mudo.
+7. Ao fim (`stop`, queda ou ociosidade), `saveAgentTranscript` grava a conversa **cifrada** em `voice_transcripts` (confere a posse por id + tenant e que o lead **não foi anonimizado**). **Este modo não grava áudio.**
+
+Rotas novas: `POST /voice/agent-calls` (manager) e `POST /voice/webhooks/:provider/agent` (público, só assinatura). Código: `voice/stream/` (gateway e `agent-runtime.ts`) e `voice/agent/` (sessão, barge-in).
+
+### 10.2 Migration 013 (aplicar ANTES de qualquer deploy)
+
+`api/db/migrations/013_voice_agent_mode.sql` cria a coluna `mode` em `voice_calls` (CHECK `operator`/`agent`) e `stream_opened_at` (uso único do token do stream). O `INSERT` de `placeCall` passou a usar essa coluna, então **sem a migration `placeCall` falha também no modo operador**, não só no modo agente. Aplicar e conferir antes de subir a API nova. Não foi executada em banco real nesta entrega.
+
+### 10.3 Limitações honestas
+
+- **STT em lote**, não em streaming: a fala é acumulada até o VAD fechar o turno e só então transcrita. A latência real será maior que a meta da seção 8 e ainda não foi medida.
+- **Nada foi testado com Twilio, ElevenLabs, STT ou Gemini reais.** O gateway foi testado com servidor `ws` real em porta efêmera, mas com dublês nos provedores. Os testes de banco do modo agente existem, porém ficaram **pulados** (sem `PILOT_TEST_DATABASE_URL`): nunca executaram.
+- O **estado da ligação só é validado no upgrade**; mudanças entre o upgrade e o evento `start` não são revalidadas.
+- **Uma conexão por ligação, uma única vez**: o token é de uso único; a segunda abertura (simultânea ou depois) é recusada (401).
+- **Timeout de ociosidade de 30 s**: a conexão é fechada e a transcrição salva. Como o Twilio manda mídia a cada ~20 ms, esse timeout **não dispara** com a ligação ativa; o teto real é o de duração (10.7).
+- **Sem detecção de caixa postal / secretária eletrônica**: o agente falaria com a gravação até o teto de duração. **Pendência** (Twilio `MachineDetection` ainda não implementado).
+- **`recording` e `requiresDncCheck` das políticas (10.4) ainda NÃO são aplicados** em nenhum lugar: são dados expostos para uma fase futura. O modo agente não grava áudio, e o DNC segue governado só por `VOICE_DNC_ENABLED`.
+- **SSRF cego aceito** para `VOICESTUDIO_URL`: a API faz requisição à URL configurada, mas só o owner a configura (validação: http(s), sem credenciais). Se outro papel puder configurá-la um dia, revisar.
+- Medição de custo por cliente fica fora desta fase (pendência).
+
+### 10.4 Módulo `jurisdiction` (regras por país)
+
+`voice/jurisdiction/` decide a política da ligação pelo **país do número** (prefixo E.164; o mais longo vence). Os valores ficam em `policies.ts` e **todos estão `validated: false`**: padrão conservador, **a validar com o jurídico**; não são orientação legal.
+
+| País (prefixo) | Gravação | Aviso de IA | Janela (seg-sex) | Fuso | DNC exigido | Validado |
+|---|---|---|---|---|---|---|
+| Brasil (+55) | uma parte | não exigido | 09:00-18:00 | America/Sao_Paulo | sim | não: a validar com o jurídico |
+| EUA/Canadá (+1) | todas as partes | exigido | 11:00-21:00 | America/New_York: interseção conservadora dos fusos continentais (11:00 ET = 08:00 PT; o fuso real do lead não é conhecido) | sim | não: a validar com o jurídico |
+| UE: DE, FR, ES, IT, PT, NL, IE (+49, +33, +34, +39, +351, +31, +353) | todas as partes | exigido | 09:00-20:00 | fuso do país | sim | não: a validar com o jurídico |
+
+Efeito nos portões:
+- **`pais_sem_politica`**: número fora da tabela é recusado (falha fechado), logo após `telefone_invalido`.
+- **`agente_sem_idioma_no_pais`**: o agente fala **só pt-BR** (TwiML, STT, TTS e texto de transferência são fixos). Por isso `agentLanguage` é `'pt-BR'` só no Brasil e `null` nos demais países, e o modo agente é recusado para números fora do Brasil até existir idioma por política. O modo operador não é afetado.
+- **`aviso_ia_ausente`**: no modo agente, se a política exige aviso de IA e o texto do aviso está vazio, a ligação seria recusada. **Na prática isso não ocorre hoje**: `VOICE_AGENT_DISCLOSURE` tem texto padrão (vazio cai no padrão), então o portão é só uma rede de segurança.
+- **Janela**: vale a da política **E** a do painel; o painel só restringe, nunca amplia o que a política permite.
+- **DNC por país NÃO está implementado.** `requiresDncCheck` é só exposto; o portão segue governado por `VOICE_DNC_ENABLED` e ainda não há verificador real (seção 9).
+- Outros países exigem nova linha em `policies.ts` e parecer jurídico.
+
+### 10.5 TTS local (VoiceStudio)
+
+Novo provedor de TTS `local`: `TTS_PROVIDER=local` + `VOICESTUDIO_URL` (obrigatória), `VOICESTUDIO_API_KEY` e `VOICESTUDIO_VOICE` (opcionais). A API fala com o VoiceStudio **por HTTP**; ele roda como **serviço separado**. A licença dele é **AGPL: nunca copiar o código dele para este repositório**. O repositório irmão `horizon-voice` traz o Docker e o benchmark. A VPS atual (2 vCPU, sem GPU) não comporta voz local pesada com folga.
+
+### 10.6 Variáveis novas (só nomes)
+
+| Variável | Para quê |
+|---|---|
+| `VOICE_AGENT_DISCLOSURE` | texto do aviso de IA falado antes do stream |
+| `VOICE_AGENT_MAX_SECONDS` | duração máxima da ligação do agente (padrão 600, mínimo 30) |
+| `VOICE_AGENT_MAX_CONCURRENT` | ligações do agente simultâneas (padrão 3) |
+| `TTS_PROVIDER` | `gemini`, `openai`, `google`, `elevenlabs` ou `local` |
+| `VOICESTUDIO_URL`, `VOICESTUDIO_API_KEY`, `VOICESTUDIO_VOICE` | TTS local |
+
+### 10.7 Limites de custo e duração do agente
+
+- **Duração**: `VOICE_AGENT_MAX_SECONDS` (padrão 600 s, mínimo 30) vira o `TimeLimit` enviado ao Twilio em `placeCall` do modo agente (**nunca** no modo operador) e, além disso, um timer no gateway fecha o socket ao atingir o limite + 5 s de folga.
+- **Simultaneidade**: `VOICE_AGENT_MAX_CONCURRENT` (padrão 3). Ao pedir uma ligação do agente, se já houver esse número de ligações `mode='agent'` em `queued/ringing/in_progress` iniciadas nos últimos 15 min, a API recusa com 422 `limite_de_ligacoes_do_agente` (auditado como `voice.call.refused`).
+- **Pendência**: detecção de caixa postal (ver 10.3) e teto de turnos por ligação.
+
+### 10.8 Nginx da VPS (stream WebSocket)
+
+O nginx precisa de um `location` próprio para o stream, senão o upgrade falha. **Isto é só documentação: a VPS não foi alterada.** Exemplo:
+
+```nginx
+location /voice/stream/ {
+    proxy_pass http://127.0.0.1:5002;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_read_timeout 3700s;   # acima do TimeLimit máximo da ligação
+    proxy_send_timeout 3700s;
+    access_log off;             # o token vai NO CAMINHO: o log padrão o gravaria
+}
+```
+
+Se `VOICE_WEBHOOK_BASE_URL` tiver prefixo de caminho (ex.: `https://host/api`), o `location` deve usar o mesmo prefixo **e a API recebe o caminho com o prefixo** (o gateway valida `<prefixo>/voice/stream/<token>`; não remova o prefixo no `proxy_pass`). Conferir também o `error_log`/`access_log` global do `server`.
+
+### 10.9 Antes do deploy: janelas gravadas (regressão do modo operador)
+
+Desde esta entrega os portões exigem **a janela da política do país E a do painel**. No Brasil a política é seg-sex 09:00-18:00: uma janela do painel mais larga (ex.: sábado, ou até 20:00) **deixa de valer** no modo operador, e `pais_sem_politica` recusa números fora de BR, EUA/Canadá e UE. **Antes do deploy**, conferir `call_window` gravado em `voice_settings` e se há leads fora desses países. Esta decisão foi aceita e é só documentada.

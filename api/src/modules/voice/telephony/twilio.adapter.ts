@@ -2,7 +2,7 @@ import { CallStatus, ProviderStatus } from '../voice.types'
 import { missingOf } from '../voice.config'
 import { validateTwilioSignature } from './twilio-signature'
 import {
-  BridgeInstructionsInput, ParsedRecording, ParsedStatus, PlaceCallRequest, PlacedCall, ProviderCallInfo, ProviderError,
+  AgentInstructionsInput, BridgeInstructionsInput, ParsedRecording, ParsedStatus, PlaceCallRequest, PlacedCall, ProviderCallInfo, ProviderError,
   ProviderNotConfiguredError, TelephonyAdapter, WebhookRequest,
 } from './telephony.types'
 
@@ -80,6 +80,7 @@ export class TwilioTelephony implements TelephonyAdapter {
     b.set('StatusCallbackMethod', 'POST')
     for (const e of ['initiated', 'ringing', 'answered', 'completed']) b.append('StatusCallbackEvent', e)
     b.set('Timeout', '25')
+    if (r.timeLimitSec && r.timeLimitSec > 0) b.set('TimeLimit', String(Math.floor(r.timeLimitSec)))
     const res = await this.call('POST', 'Calls.json', b)
     if (!res.ok) throw new ProviderError(`Provedor recusou a ligação (HTTP ${res.status})`, res.status)
     const j = await res.json()
@@ -146,6 +147,18 @@ export class TwilioTelephony implements TelephonyAdapter {
       ? ` record="record-from-answer-dual" recordingStatusCallback="${xml(i.recordingCallbackUrl)}" recordingStatusCallbackEvent="completed" recordingStatusCallbackMethod="POST"`
       : ''
     return `<?xml version="1.0" encoding="UTF-8"?><Response><Dial callerId="${xml(i.callerId)}" answerOnBridge="true"${rec}><Number url="${xml(i.announceUrl)}" method="POST">${xml(i.leadPhone)}</Number></Dial></Response>`
+  }
+
+  /** TwiML do agente: fala o aviso e conecta o áudio da chamada ao stream (WebSocket) do agente. */
+  buildAgentInstructions(i: AgentInstructionsInput): string {
+    return `<?xml version="1.0" encoding="UTF-8"?><Response><Say language="pt-BR">${xml(i.announceText)}</Say><Connect><Stream url="${xml(i.streamUrl)}"><Parameter name="callId" value="${xml(i.callId)}"/></Stream></Connect></Response>`
+  }
+
+  /** Atualiza a chamada em andamento com novo TwiML: aviso + discagem ao humano. Sem PII em mensagens de erro. */
+  async transferToNumber(providerCallSid: string, phoneE164: string, announceText: string): Promise<void> {
+    const twiml = `<Response><Say language="pt-BR">${xml(announceText)}</Say><Dial callerId="${xml(this.from)}">${xml(phoneE164)}</Dial></Response>`
+    const res = await this.call('POST', `Calls/${encodeURIComponent(providerCallSid)}.json`, new URLSearchParams({ Twiml: twiml }))
+    if (!res.ok) throw new ProviderError(`Provedor respondeu HTTP ${res.status} ao transferir a chamada`, res.status)
   }
 
   buildHangupInstructions(): string {

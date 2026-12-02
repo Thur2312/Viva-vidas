@@ -18,7 +18,7 @@ export class TtsNotConfiguredError extends Error {
 const env = (k: string) => (process.env[k] ?? '').trim()
 
 /** Provedores de voz que o dono pode escolher no painel (TTS_PROVIDER). Open source fica de fora: decisão do cliente. */
-export const TTS_PROVIDERS = ['elevenlabs', 'gemini', 'openai', 'google'] as const
+export const TTS_PROVIDERS = ['elevenlabs', 'gemini', 'openai', 'google', 'local'] as const
 export type TtsProviderId = (typeof TTS_PROVIDERS)[number]
 
 /** Cada provedor precisa destas variáveis. */
@@ -27,6 +27,7 @@ export const TTS_REQUIRED: Record<TtsProviderId, string[]> = {
   gemini: ['GEMINI_API_KEY'],
   openai: ['OPENAI_API_KEY'],
   google: ['GOOGLE_TTS_API_KEY'],
+  local: ['VOICESTUDIO_URL'],
 }
 
 export class DisabledTts implements TtsProvider {
@@ -153,6 +154,51 @@ export class GoogleTts extends BaseTts {
   }
 }
 
+/**
+ * Normaliza VOICESTUDIO_URL: só http(s), sem credenciais embutidas, sem barras finais.
+ * Devolve null se ausente ou inválida (o provedor então conta como não configurado).
+ */
+function voiceStudioBase(): string | null {
+  const raw = env('VOICESTUDIO_URL')
+  if (!raw) return null
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    if (u.username || u.password) return null
+    return raw.replace(/\/+$/, '')
+  } catch { return null }
+}
+
+/**
+ * VoiceStudio (voz local/auto-hospedada), API compatível com a da OpenAI: `response_format: pcm` = 24 kHz s16le.
+ * VOICESTUDIO_API_KEY é opcional (o servidor só a exige de clientes fora do loopback). Nunca registrar texto nem URL.
+ */
+export class LocalTts extends BaseTts {
+  readonly id = 'local' as const
+
+  status(): ProviderStatus {
+    const missing = voiceStudioBase() ? [] : [...TTS_REQUIRED.local]
+    return { provider: this.id, configured: missing.length === 0, ready: missing.length === 0, missing }
+  }
+
+  async synthesize(text: string) {
+    this.guard(text)
+    const base = voiceStudioBase()
+    if (!base) throw new TtsNotConfiguredError([...TTS_REQUIRED.local])
+    const headers: Record<string, string> = { 'content-type': 'application/json' }
+    const key = env('VOICESTUDIO_API_KEY')
+    if (key) headers.authorization = `Bearer ${key}`
+    const res = await this.fetchImpl(`${base}/v1/audio/speech`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ model: 'omnivoice', input: text, voice: env('VOICESTUDIO_VOICE') || 'default', response_format: 'pcm', language: 'pt' }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!res.ok) throw new Error(`VoiceStudio TTS respondeu HTTP ${res.status}`)
+    return { audio: pcm24kToMulaw8k(Buffer.from(await res.arrayBuffer())), mime: 'audio/basic' }
+  }
+}
+
 /** Provedor escolhido no painel (TTS_PROVIDER). Sem escolha, ElevenLabs (o comportamento anterior). */
 export function ttsProviderId(): TtsProviderId {
   const v = env('TTS_PROVIDER').toLowerCase()
@@ -172,6 +218,7 @@ export function resolveTts(fetchImpl?: FetchLike): TtsProvider {
     case 'gemini': return new GeminiTts(fetchImpl)
     case 'openai': return new OpenAiTts(fetchImpl)
     case 'google': return new GoogleTts(fetchImpl)
+    case 'local': return new LocalTts(fetchImpl)
     default: return new ElevenLabsTts(fetchImpl)
   }
 }

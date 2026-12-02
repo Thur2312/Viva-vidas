@@ -11,6 +11,8 @@ export interface PlaceCallRequest {
   instructionsUrl: string
   /** URL pública dos eventos de status. */
   statusUrl: string
+  /** Duração máxima da ligação em segundos (Twilio `TimeLimit`). Só no modo agente; nunca no modo operador. */
+  timeLimitSec?: number
 }
 
 export interface PlacedCall { providerCallSid: string; status: CallStatus }
@@ -48,6 +50,15 @@ export interface BridgeInstructionsInput {
   record: boolean
 }
 
+export interface AgentInstructionsInput {
+  /** Aviso falado ao lead antes de o agente assumir a conversa. */
+  announceText: string
+  /** URL wss:// do stream de áudio bidirecional do agente. */
+  streamUrl: string
+  /** id interno da ligação, repassado ao stream como parâmetro. */
+  callId: string
+}
+
 export interface TelephonyAdapter {
   readonly id: string
   status(): ProviderStatus
@@ -68,6 +79,10 @@ export interface TelephonyAdapter {
   buildAnnouncementInstructions(text: string): string
   /** Instruções que encerram a perna (falha fechado quando o aviso não pode ser entregue). */
   buildHangupInstructions(): string
+  /** Instruções do agente de voz: aviso falado + stream de áudio bidirecional. */
+  buildAgentInstructions(i: AgentInstructionsInput): string
+  /** Redireciona a chamada em andamento para um humano: toca o aviso e disca para o número. */
+  transferToNumber(providerCallSid: string, phoneE164: string, announceText: string): Promise<void>
   /** Número de origem (caller ID) configurado. */
   callerId(): string
 }

@@ -18,7 +18,7 @@ const HOWTO: Record<string, string> = {
   TWILIO_VOICE_NUMBER: "Número Twilio em formato +55… Números do Brasil exigem Regulatory Bundle aprovado (pode levar de dias a semanas).",
   VOICE_OPERATOR_PHONE: "Celular do operador que atende primeiro, formato +55DDDNÚMERO.",
   VOICE_WEBHOOK_BASE_URL: "Endereço público HTTPS da API (sem barra final), alcançável pelo Twilio.",
-  TTS_PROVIDER: "Escolha a voz: gemini, openai, google ou elevenlabs.",
+  TTS_PROVIDER: "Escolha a voz: gemini, openai, google, elevenlabs ou local.",
   GEMINI_API_KEY: "A mesma chave do agente (Google AI Studio).",
   OPENAI_API_KEY: "Chave da OpenAI (platform.openai.com).",
   GOOGLE_TTS_API_KEY: "Chave da API Cloud Text-to-Speech no Google Cloud.",

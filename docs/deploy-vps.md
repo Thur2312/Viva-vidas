@@ -124,7 +124,7 @@ Cuidado: comandos `sudo -u horizon` rodados de dentro de `/root` falham com `EAC
 
 ## 10. Segurança: o que está no lugar
 
-- **nginx** só expõe o painel e `/voice/webhooks/*`. Respondem `404` na internet: `POST /pilot/leads`, `PATCH /pilot/leads/:id/qualification`, `/pilot/ingest/*`, `/pilot/events`, `/pilot/shadow/*`, `/pilot/broadcasts/webhook/*`. O chat chama a API por `127.0.0.1:5002`.
+- **nginx** só expõe o painel, `/voice/webhooks/*` e, no modo agente, o WebSocket `/voice/stream/<token>` (precisa de `proxy_http_version 1.1`, `Upgrade`/`Connection "upgrade"`, `proxy_read_timeout` longo e `access_log off`, porque o token vai no caminho; ver `docs/voice.md` §10.8). Respondem `404` na internet: `POST /pilot/leads`, `PATCH /pilot/leads/:id/qualification`, `/pilot/ingest/*`, `/pilot/events`, `/pilot/shadow/*`, `/pilot/broadcasts/webhook/*`. O chat chama a API por `127.0.0.1:5002`.
 - **API** só escuta em loopback (`HOST=127.0.0.1`); em produção recusa subir sem `SECRETKEY`, `BFF_SHARED_KEY`, `PILOT_API_KEY` e `PILOT_DATA_KEY` válidas.
 - **Sessão:** o access token vale 15 min, mas a API confere no banco (cache de 5 s, `PANEL_SESSION_CACHE_MS`) se o usuário está ativo e se a `token_version` bate.
 - **Servidor:** SSH só por chave, `ufw` liberando 22/80/443, `fail2ban` ativo, Postgres sem porta pública.

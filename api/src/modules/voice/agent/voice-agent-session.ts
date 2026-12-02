@@ -36,10 +36,21 @@ export class VoiceAgentSession {
   private timeline: TurnTimeline | null = null
   private failures = 0
   private turnSeq = 0
+  private closedFlag = false
 
   constructor(private readonly deps: SessionDeps) {
     this.cfg = { ...DEFAULT_AGENT_CONFIG, ...(deps.config ?? {}) }
     this.now = deps.now ?? (() => performance.now())
+  }
+
+  /** Encerra a sessão (fim da ligação): aborta o turno em curso (LLM/TTS) e ignora qualquer evento novo. Idempotente; não chama o humano. */
+  close(): void {
+    if (this.closedFlag) return
+    this.closedFlag = true
+    this.turnSeq++
+    this.abort?.abort()
+    this.abort = null
+    this.state = 'handed_off'
   }
 
   /** O lead começou a falar. Se o agente falava ou pensava, é barge-in. */
@@ -59,7 +70,7 @@ export class VoiceAgentSession {
 
   /** Texto final do STT. Roda o turno inteiro; resolve quando o agente terminou de falar ou foi interrompido. */
   async finalTranscript(text: string): Promise<void> {
-    if (this.state === 'handed_off') return
+    if (this.closedFlag || this.state === 'handed_off') return
     if (!this.timeline) this.timeline = new TurnTimeline().mark('speech_end', this.now()).mark('endpoint', this.now())
     this.timeline.mark('stt_final', this.now())
     const timeline = this.timeline

@@ -1,5 +1,6 @@
 import { DEFAULT_WINDOW, parseWindowEnv, isValidWindow, toE164 } from './voice.config'
 import { evaluateGates, GateInput, isWithinWindow, nextStatus } from './voice-gates'
+import { policyFor } from './jurisdiction/jurisdiction'
 import { statusesBefore } from './voice.service'
 
 // 2026-11-12 é uma quinta-feira. America/Sao_Paulo = UTC-3 (sem horário de verão desde 2019).
@@ -21,6 +22,8 @@ const ok = (): GateInput => ({
   dncEnabled: false,
   dnc: null,
   phoneE164: '+5583999991234',
+  policy: policyFor('+5583999991234'),
+  mode: 'operator',
 })
 const code = (patch: Partial<GateInput>) => evaluateGates({ ...ok(), ...patch })?.code ?? null
 
@@ -117,5 +120,62 @@ describe('máquina de estados', () => {
     expect(statusesBefore('ringing')).toEqual(['queued'])
     expect(statusesBefore('in_progress')).toEqual(['queued', 'ringing'])
     expect(statusesBefore('completed')).toEqual(['queued', 'ringing', 'in_progress'])
+  })
+})
+
+describe('portões: política por país', () => {
+  it('país sem política recusa com pais_sem_politica', () => {
+    expect(code({ phoneE164: '+8613812345678', policy: null })).toBe('pais_sem_politica')
+  })
+  it('janela do painel mais restrita que a da política recusa', () => {
+    expect(code({ window: { ...DEFAULT_WINDOW, start: '11:00' } })).toBe('fora_da_janela') // 10:00 BRT
+  })
+  it('janela do painel mais frouxa NÃO libera o que a política bloqueia', () => {
+    const frouxa = { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59', tz: 'America/Sao_Paulo' }
+    expect(code({ window: frouxa, now: SAT_10H })).toBe('fora_da_janela')
+    expect(code({ window: frouxa, now: THU_08H })).toBe('fora_da_janela')
+  })
+})
+
+describe('portões: aviso de IA e fusos por país', () => {
+  const US = '+12125551234'
+  const DE = '+4915112345678'
+  const wide = { days: [0, 1, 2, 3, 4, 5, 6], start: '00:00', end: '23:59', tz: 'UTC' }
+  const us = { phoneE164: US, policy: policyFor(US), window: wide, now: at('2026-11-12T17:00:00Z') } // 12:00 em Nova York
+  it('modo agente + US: recusa por falta de idioma (agente só fala pt-BR)', () => {
+    expect(code({ ...us, mode: 'agent', aiDisclosureText: 'Você fala com uma IA.' })).toBe('agente_sem_idioma_no_pais')
+  })
+  it('modo agente + DE: também recusa por falta de idioma', () => {
+    const de = { phoneE164: DE, policy: policyFor(DE), window: wide, now: at('2026-11-12T10:00:00Z') }
+    expect(code({ ...de, mode: 'agent', aiDisclosureText: 'x' })).toBe('agente_sem_idioma_no_pais')
+  })
+  it('modo agente + BR passa (agentLanguage pt-BR); operador + US não é afetado pelo idioma', () => {
+    expect(policyFor('+5583999991234')!.agentLanguage).toBe('pt-BR')
+    expect(code({ mode: 'agent', aiDisclosureText: 'Você fala com uma IA.' })).toBeNull()
+    expect(code({ ...us, mode: 'operator' })).toBeNull()
+  })
+  it('política com aviso de IA obrigatório e idioma: sem texto => aviso_ia_ausente; com texto passa', () => {
+    const policy = { ...policyFor('+5583999991234')!, requireAiDisclosure: true }
+    expect(code({ policy, mode: 'agent' })).toBe('aviso_ia_ausente')
+    expect(code({ policy, mode: 'agent', aiDisclosureText: '  ' })).toBe('aviso_ia_ausente')
+    expect(code({ policy, mode: 'agent', aiDisclosureText: 'Você fala com uma IA.' })).toBeNull()
+  })
+  it('modo operador + US sem texto não recusa por aviso de IA', () => {
+    expect(code({ ...us, mode: 'operator' })).toBeNull()
+  })
+  it('US: dentro da janela de Nova York passa e fora recusa', () => {
+    expect(code(us)).toBeNull()
+    expect(code({ ...us, now: at('2026-11-12T12:00:00Z') })).toBe('fora_da_janela') // 07:00 em NY
+  })
+  it('US: janela conservadora 11:00-21:00 ET (interseção dos fusos continentais)', () => {
+    expect(code({ ...us, now: at('2026-11-12T15:59:00Z') })).toBe('fora_da_janela') // 10:59 NY = 07:59 PT
+    expect(code({ ...us, now: at('2026-11-12T16:00:00Z') })).toBeNull() // 11:00 NY = 08:00 PT
+    expect(code({ ...us, now: at('2026-11-13T01:59:00Z') })).toBeNull() // 20:59 NY
+    expect(code({ ...us, now: at('2026-11-13T02:00:00Z') })).toBe('fora_da_janela') // 21:00 NY
+  })
+  it('DE: janela de Berlim (09:00-20:00)', () => {
+    const de = { phoneE164: DE, policy: policyFor(DE), window: wide }
+    expect(code({ ...de, now: at('2026-11-12T10:00:00Z') })).toBeNull() // 11:00 em Berlim
+    expect(code({ ...de, now: at('2026-11-12T19:30:00Z') })).toBe('fora_da_janela') // 20:30 em Berlim
   })
 })
