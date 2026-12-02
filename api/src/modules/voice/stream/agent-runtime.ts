@@ -18,6 +18,8 @@ export interface AgentRuntimeDeps {
   language?: string
   /** Trecho de abordagens aprendidas, somado ao prompt base (vazio = só o base). */
   learnedPrompt?: string
+  /** Áudio (μ-law 8 kHz) tocado quando a resposta demora; sem ele, silêncio. */
+  fillerAudio?: Buffer
 }
 
 export interface AgentRuntime {
@@ -61,6 +63,7 @@ ${deps.learnedPrompt}` : VOICE_SYSTEM_PROMPT }),
     output,
     gate: deps.gate ?? new SensitiveTextGate(),
     onHandoff: deps.onHandoff,
+    config: deps.fillerAudio ? { fillerAudio: deps.fillerAudio } : undefined,
   })
   const bridge = new VoiceStreamBridge({ session, stt: deps.stt, language: deps.language ?? 'pt' })
   bridgeRef = bridge

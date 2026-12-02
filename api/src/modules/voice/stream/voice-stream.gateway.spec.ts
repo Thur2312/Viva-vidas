@@ -373,4 +373,17 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
     c.close()
     await tick()
   })
+
+  it('passa à sessão o áudio de preenchimento pronto e o trecho aprendido', async () => {
+    const seen: any[] = []
+    const factory = gw.sessionFactory
+    gw.sessionFactory = (id, send, deps) => { seen.push(deps); return factory(id, send, deps) }
+    gw.fillers = { get: () => Buffer.from([7, 7]), warm: async () => undefined, reset: () => undefined } as any
+    ;(gw as any).learning = { learnedPrompt: async () => 'Abordagens que funcionaram', recordCall: jest.fn().mockResolvedValue(0) }
+    const ws = open(signStreamToken(CALL))
+    await opened(ws)
+    expect(seen[0].fillerAudio).toEqual(Buffer.from([7, 7]))
+    expect(seen[0].learnedPrompt).toBe('Abordagens que funcionaram')
+    ws.close(); await closed(ws)
+  })
 })
