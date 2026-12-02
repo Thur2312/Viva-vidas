@@ -477,6 +477,7 @@ export class VoiceService implements OnModuleInit {
       anonymizeLead: async (leadId, _ctx, db) => {
         const rows = await withRefs(leadId, db)
         const recordings = await this.deleteRecordings(rows, db)
+        await db.query(`DELETE FROM horizon_agent.voice_objections WHERE lead_id = $1`, [leadId])
         const transcripts = (await db.query(`DELETE FROM horizon_agent.voice_transcripts WHERE call_id IN (SELECT id FROM horizon_agent.voice_calls WHERE lead_id = $1)`, [leadId])).rowCount ?? 0
         await db.query(`UPDATE horizon_agent.voice_calls SET transcript_status = 'none', retention_until = NULL WHERE lead_id = $1 AND transcript_status <> 'none'`, [leadId])
         return { voiceRecordings: recordings, voiceTranscripts: transcripts }

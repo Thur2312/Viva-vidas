@@ -1,5 +1,5 @@
 import { AudioOutput, HandoffReason, ReplyGenerator, SpeechSynthesizer, TextGate } from '../agent/agent.types'
-import { GeminiReplyGenerator } from '../agent/adapters/gemini-reply-generator'
+import { GeminiReplyGenerator, VOICE_SYSTEM_PROMPT } from '../agent/adapters/gemini-reply-generator'
 import { resolveStreamTts } from '../agent/adapters/provider-stream-tts'
 import { SensitiveTextGate } from '../agent/adapters/sensitive-text-gate'
 import { TwilioAudioOutput } from '../agent/adapters/twilio-media-stream'
@@ -16,6 +16,8 @@ export interface AgentRuntimeDeps {
   gate?: TextGate
   /** Idioma do STT (padrão pt, como no bridge). */
   language?: string
+  /** Trecho de abordagens aprendidas, somado ao prompt base (vazio = só o base). */
+  learnedPrompt?: string
 }
 
 export interface AgentRuntime {
@@ -52,7 +54,9 @@ export function buildAgentSession(_callId: string, send: (json: string) => void,
   let bridgeRef: VoiceStreamBridge | null = null
   const output = new LazyTwilioOutput(() => bridgeRef?.streamSid ?? null, send)
   const session = new VoiceAgentSession({
-    generator: deps.generator ?? new GeminiReplyGenerator(),
+    generator: deps.generator ?? new GeminiReplyGenerator(undefined, { systemPrompt: deps.learnedPrompt ? `${VOICE_SYSTEM_PROMPT}
+
+${deps.learnedPrompt}` : VOICE_SYSTEM_PROMPT }),
     synthesizer: deps.synthesizer ?? resolveStreamTts(),
     output,
     gate: deps.gate ?? new SensitiveTextGate(),

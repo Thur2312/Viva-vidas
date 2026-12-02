@@ -12,6 +12,7 @@ import { VoiceController } from './voice.controller'
 import { VoiceWebhooksController } from './voice-webhooks.controller'
 import { VoiceService } from './voice.service'
 import { VoiceSettingsService } from './voice-settings.service'
+import { VoiceLearningService } from './learning/voice-learning.service'
 import { VoiceStreamGateway } from './stream/voice-stream.gateway'
 
 /**
@@ -22,7 +23,7 @@ import { VoiceStreamGateway } from './stream/voice-stream.gateway'
   imports: [PilotModule, PgModule],
   controllers: [VoiceController, VoiceWebhooksController],
   providers: [
-    CryptoService, VoiceService, VoiceSettingsService, VoiceStreamGateway,
+    CryptoService, VoiceService, VoiceSettingsService, VoiceLearningService, VoiceStreamGateway,
     // Sem credenciais, cada adaptador reporta "não configurado" e falha fechado.
     {
       provide: TELEPHONY,
