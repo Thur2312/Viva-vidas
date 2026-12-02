@@ -25,12 +25,15 @@ export const SECRET_DEFS: SecretDef[] = [
   { name: 'GEMINI_API_KEY', label: 'Google Gemini', group: 'IA', hint: 'Provedor de IA do agente (padrão atual).' },
   { name: 'ANTHROPIC_API_KEY', label: 'Anthropic (Claude)', group: 'IA', hint: 'Provedor de IA alternativo.' },
   { name: 'ELEVENLABS_API_KEY', label: 'ElevenLabs', group: 'Voz', hint: 'Voz sintética e, sem STT próprio, transcrição.' },
-  { name: 'TTS_PROVIDER', label: 'Voz sintética: provedor', group: 'Voz', hint: 'Quem escolhe é o cliente. Custo aproximado por minuto de fala (estimativa, confira no provedor): Gemini ~US$ 0,01 · OpenAI ~US$ 0,015 · Google ~US$ 0,03 · ElevenLabs ~US$ 0,04 a 0,06.', secret: false, options: ['gemini', 'openai', 'google', 'elevenlabs'] },
+  { name: 'TTS_PROVIDER', label: 'Voz sintética: provedor', group: 'Voz', hint: 'Quem escolhe é o cliente. Custo aproximado por minuto de fala (estimativa, confira no provedor): Gemini ~US$ 0,01 · OpenAI ~US$ 0,015 · Google ~US$ 0,03 · ElevenLabs ~US$ 0,04 a 0,06.', secret: false, options: ['gemini', 'openai', 'google', 'elevenlabs', 'local'] },
   { name: 'GEMINI_TTS_VOICE', label: 'Voz Gemini (opcional)', group: 'Voz', hint: 'Nome da voz, ex.: Kore, Puck, Zephyr. Vazio = Kore.', secret: false },
   { name: 'OPENAI_API_KEY', label: 'OpenAI: chave (voz)', group: 'Voz', hint: 'Usada só se o provedor de voz for OpenAI.' },
   { name: 'OPENAI_TTS_VOICE', label: 'Voz OpenAI (opcional)', group: 'Voz', hint: 'Ex.: alloy, nova, shimmer. Vazio = alloy.', secret: false },
   { name: 'GOOGLE_TTS_API_KEY', label: 'Google Cloud TTS: chave', group: 'Voz', hint: 'Chave da API Cloud Text-to-Speech (vozes Chirp 3 HD). Usada só se o provedor de voz for Google.' },
   { name: 'GOOGLE_TTS_VOICE', label: 'Voz Google (opcional)', group: 'Voz', hint: 'Ex.: pt-BR-Chirp3-HD-Aoede. Vazio = Aoede.', secret: false },
+  { name: 'VOICESTUDIO_URL', label: 'Voz local (VoiceStudio): endereço', group: 'Voz', hint: 'Usada só se o provedor de voz for local. http:// ou https://, sem barra final e sem usuário/senha.', secret: false, placeholder: 'http://127.0.0.1:8000' },
+  { name: 'VOICESTUDIO_API_KEY', label: 'Voz local (VoiceStudio): chave (opcional)', group: 'Voz', hint: 'Só é exigida do servidor quando a API não está na mesma máquina.' },
+  { name: 'VOICESTUDIO_VOICE', label: 'Voz local (opcional)', group: 'Voz', hint: 'Nome da voz no VoiceStudio. Vazio = default.', secret: false },
   { name: 'ELEVENLABS_VOICE_ID', label: 'ElevenLabs: Voice ID', group: 'Voz', hint: 'No ElevenLabs: Voices, escolha a voz e copie o Voice ID.', secret: false },
   { name: 'ELEVENLABS_MODEL_ID', label: 'ElevenLabs: modelo (opcional)', group: 'Voz', hint: 'Deixe vazio para usar o padrão.', secret: false },
   { name: 'STT_PROVIDER', label: 'Transcrição: provedor', group: 'Voz', hint: 'elevenlabs ou openai (API compatível). Vazio = sem transcrição.', secret: false, options: ['elevenlabs', 'openai'] },
@@ -86,6 +89,12 @@ export function checkValue(def: SecretDef, raw: string): string {
   if (def.options && !def.options.includes(v.toLowerCase())) throw new BadRequestException(`Valor inválido: use ${def.options.join(' ou ')}.`)
   if (def.options) return v.toLowerCase()
   if (/PHONE|VOICE_NUMBER/.test(def.name) && !PHONE_RE.test(v)) throw new BadRequestException('Telefone inválido: use o formato +55DDDNÚMERO.')
+  if (def.name === 'VOICESTUDIO_URL') {
+    // Voz local costuma ficar em http na própria máquina; aceita http(s), sem credenciais embutidas.
+    const u = v.replace(/\/+$/, '')
+    if (!/^https?:\/\/[A-Za-z0-9.-]+(?::\d{2,5})?(?:\/[^\s?#@]*)?$/.test(u)) throw new BadRequestException('Endereço inválido: use http:// ou https://, sem barra final e sem usuário/senha.')
+    return u
+  }
   if (/_URL$/.test(def.name)) {
     const u = v.replace(/\/+$/, '')
     if (!URL_RE.test(u)) throw new BadRequestException('Endereço inválido: use https://… sem barra final.')
