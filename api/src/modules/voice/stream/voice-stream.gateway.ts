@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common'
+import { Inject, Injectable, Optional, Logger, OnApplicationBootstrap, OnApplicationShutdown } from '@nestjs/common'
 import { HttpAdapterHost } from '@nestjs/core'
 import type { IncomingMessage, Server } from 'http'
 import type { Duplex } from 'stream'
@@ -11,6 +11,8 @@ import { AgentRuntime, AgentRuntimeDeps, buildAgentSession } from './agent-runti
 import { verifyStreamToken } from './stream-token'
 import { streamPathPrefix, tokenFromPath } from './stream-path'
 import { voiceEnv } from '../voice.config'
+import { FillerAudioCache } from './filler-audio'
+import { VoiceLearningService } from '../learning/voice-learning.service'
 
 /** Folga somada ao limite de duração da ligação antes de o gateway fechar o socket (o Twilio corta primeiro). */
 export const MAX_DURATION_GRACE_MS = 5_000
@@ -42,17 +44,23 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
   maxDurationMs: number | null = null
   /** Ligações com stream aberto: uma conexão por ligação (o token vale 5 min e poderia ser reutilizado). */
   private readonly active = new Set<string>()
+  /** Frase de preenchimento pré-sintetizada (voz do painel). Trocável nos testes. */
+  fillers = new FillerAudioCache()
+  /** Áudio das respostas prontas, compartilhado por todas as ligações do processo. */
+  private readonly cannedAudio = new Map<string, Buffer[]>()
 
   constructor(
     private readonly httpHost: HttpAdapterHost,
     private readonly voice: VoiceService,
     @Inject(STT) private readonly stt: SttProvider,
+    @Optional() private readonly learning?: VoiceLearningService,
   ) {}
 
   onApplicationBootstrap(): void {
     const server = this.httpHost?.httpAdapter?.getHttpServer?.() as Server | undefined
     if (!server) { this.log.warn('Servidor HTTP indisponível: Media Stream desligado'); return }
     this.attach(server)
+    void this.fillers.warm() // em segundo plano: sem TTS configurado, só não há preenchimento
   }
 
   onApplicationShutdown(): void {
@@ -87,19 +95,23 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
       // Se o socket cair antes de o ws assumir, o callback do handleUpgrade nunca roda: libera aqui.
       socket.once('close', () => { if (!handedOver) release() })
       try {
-        this.wss.handleUpgrade(req, socket, head, (ws: any) => { handedOver = true; this.onConnection(callId, claim.providerCallSid, ws, release) })
+        this.wss.handleUpgrade(req, socket, head, (ws: any) => { handedOver = true; this.onConnection(callId, claim.providerCallSid, claim.learned, ws, release) })
       } catch { release(); this.reject(socket) }
     }).catch(() => this.reject(socket))
   }
 
   /** callId (+ sid do provedor) autorizado ou null (falha fechado: erro de banco também recusa). Consome o token. */
-  private async authorize(token: string | null): Promise<{ callId: string; providerCallSid: string | null } | null> {
+  private async authorize(token: string | null): Promise<{ callId: string; providerCallSid: string | null; learned: string } | null> {
     const callId = verifyStreamToken(token)
     if (!callId) return null
     try {
       if (this.active.has(callId)) return null
       const claimed = await this.voice.claimAgentStream(callId)
-      return claimed ? { callId, providerCallSid: claimed.providerCallSid } : null
+      if (!claimed) return null
+      // Aprendizado das objeções: falha ou ausência = prompt base (nunca impede a ligação).
+      void this.fillers.warm() // 1ª ligação após trocar a voz/subir: já aquece para as próximas
+      const learned = await this.learning?.learnedPrompt().catch(() => '') ?? ''
+      return { callId, providerCallSid: claimed.providerCallSid, learned }
     } catch { this.log.error('Consulta da ligação falhou'); return null }
   }
 
@@ -108,7 +120,7 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
     socket.destroy()
   }
 
-  private onConnection(callId: string, claimedSid: string | null, ws: any, release: () => void): void {
+  private onConnection(callId: string, claimedSid: string | null, learned: string, ws: any, release: () => void): void {
     let saved = false
     let runtime: AgentRuntime | null = null
     let idle: ReturnType<typeof setTimeout> | null = null
@@ -125,6 +137,7 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
       setImmediate(() => {
         const history = runtime ? runtime.session.history.slice() : []
         Promise.resolve().then(() => this.voice.saveAgentTranscript(callId, history)).catch(() => this.log.error('Falha ao salvar a transcrição'))
+        Promise.resolve().then(() => this.learning?.recordCall(callId, history)).catch(() => this.log.error('Falha ao registrar objeções'))
       })
       try { if (ws.readyState === ws.OPEN) ws.close() } catch { /* ignora */ }
     }
@@ -142,6 +155,9 @@ export class VoiceStreamGateway implements OnApplicationBootstrap, OnApplication
     try {
       runtime = this.sessionFactory(callId, send, {
         stt: this.stt,
+        learnedPrompt: learned,
+        fillerAudio: this.fillers.get(),
+        cannedAudio: this.cannedAudio,
         onHandoff: (reason: HandoffReason) => {
           // Sem transferência (false) ou com erro: encerra o stream (a ligação cai) em vez de ficar muda.
           Promise.resolve().then(() => this.voice.handoffCall(callId, reason))

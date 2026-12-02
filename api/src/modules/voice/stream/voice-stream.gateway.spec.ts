@@ -10,7 +10,7 @@ import { TwilioTelephony } from '../telephony/twilio.adapter'
 
 const CALL = '11111111-2222-4333-8444-555555555555'
 
-const fakeStt: any = { id: 'fake', status: () => ({}), transcribe: async () => ({ segments: [{ text: 'oi' }], language: 'pt' }) }
+const fakeStt: any = { id: 'fake', status: () => ({}), transcribe: async () => ({ segments: [{ text: 'quero saber mais sobre planos' }], language: 'pt' }) }
 const fakeGenerator: any = { async *stream() { yield 'Olá, tudo bem.' } }
 const fakeTts: any = { async *stream() { yield Buffer.from([1, 2, 3, 4]) } }
 
@@ -106,7 +106,7 @@ describe('VoiceStreamGateway', () => {
     const rt = runtimes[0]
     expect(rt.bridge.handleTwilioMessage).toHaveBeenCalledTimes(2)
     expect(rt.bridge.streamSid).toBe('MZ1')
-    await rt.session.finalTranscript('olá, tudo bem?')
+    await rt.session.finalTranscript('quero saber mais sobre planos')
     await tick()
     expect(got.some((m) => m.event === 'media' && m.streamSid === 'MZ1')).toBe(true)
     ws.close()
@@ -118,7 +118,7 @@ describe('VoiceStreamGateway', () => {
     await opened(ws)
     ws.send(startMsg)
     await tick()
-    await runtimes[0].session.finalTranscript('olá, tudo bem?')
+    await runtimes[0].session.finalTranscript('quero saber mais sobre planos')
     const fechou = closed(ws)
     ws.send(JSON.stringify({ event: 'stop' }))
     await fechou
@@ -294,7 +294,7 @@ describe('VoiceStreamGateway', () => {
     await opened(ws)
     ws.send(startMsg)
     await tick()
-    const turno = runtimes[0].session.finalTranscript('olá, tudo bem?')
+    const turno = runtimes[0].session.finalTranscript('quero saber mais sobre planos')
     await tick(50)
     const antes = chamadasTts
     ws.send(JSON.stringify({ event: 'stop' }))
@@ -372,5 +372,18 @@ Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
     await opened(c)
     c.close()
     await tick()
+  })
+
+  it('passa à sessão o áudio de preenchimento pronto e o trecho aprendido', async () => {
+    const seen: any[] = []
+    const factory = gw.sessionFactory
+    gw.sessionFactory = (id, send, deps) => { seen.push(deps); return factory(id, send, deps) }
+    gw.fillers = { get: () => Buffer.from([7, 7]), warm: async () => undefined, reset: () => undefined } as any
+    ;(gw as any).learning = { learnedPrompt: async () => 'Abordagens que funcionaram', recordCall: jest.fn().mockResolvedValue(0) }
+    const ws = open(signStreamToken(CALL))
+    await opened(ws)
+    expect(seen[0].fillerAudio).toEqual(Buffer.from([7, 7]))
+    expect(seen[0].learnedPrompt).toBe('Abordagens que funcionaram')
+    ws.close(); await closed(ws)
   })
 })

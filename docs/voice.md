@@ -275,3 +275,12 @@ Se `VOICE_WEBHOOK_BASE_URL` tiver prefixo de caminho (ex.: `https://host/api`), 
 ### 10.9 Antes do deploy: janelas gravadas (regressão do modo operador)
 
 Desde esta entrega os portões exigem **a janela da política do país E a do painel**. No Brasil a política é seg-sex 09:00-18:00: uma janela do painel mais larga (ex.: sábado, ou até 20:00) **deixa de valer** no modo operador, e `pais_sem_politica` recusa números fora de BR, EUA/Canadá e UE. **Antes do deploy**, conferir `call_window` gravado em `voice_settings` e se há leads fora desses países. Esta decisão foi aceita e é só documentada.
+
+## 11. Aprendizado com as objeções (modo agente)
+
+Ao fim de cada ligação do agente, as objeções do cliente (preço, "vou pensar", já tem plano, carência, desconfiança, sem tempo, sem interesse) são registradas em `voice_objections`, ligadas à ligação e à transcrição, com o desfecho: `superada`, `insistiu` ou `encerrou`. Pedido para parar de ligar não é objeção e nunca é registrado.
+
+- **Consentimento:** o texto (cifrado, com telefone/nome/CPF redigidos) só é guardado com o consentimento `aprendizado_agente` do lead e fora de conversa com dado sensível. Sem consentimento ficam só categoria e resultado. Opt-out e lead anonimizado não geram nada; anonimizar ou eliminar o lead apaga as linhas.
+- **Uso:** no início de cada ligação, até 6 respostas do próprio agente que superaram objeções (no máximo 2 por categoria; preferência para leads que chegaram a `venda`, depois as mais recentes) entram no prompt como inspiração. Passam por um filtro: sem número, preço, link, promessa ("garantido", "grátis", "desconto") nem dado sensível. As regras do prompt base (aviso de IA, passagem ao humano, não inventar) não mudam.
+- **Controle:** `use_in_prompt = false` numa linha tira o exemplo do prompt. Ainda não há tela no painel para isso.
+- **Limites:** a detecção é por palavras-chave (pt-BR) e a "conversão" é aproximada pelo estágio `venda` do lead. Sem ligação real ainda, nada disso foi medido.

@@ -1,5 +1,6 @@
 import { AudioOutput, HandoffReason, ReplyGenerator, SpeechSynthesizer, TextGate } from '../agent/agent.types'
-import { GeminiReplyGenerator } from '../agent/adapters/gemini-reply-generator'
+import { CachingSynthesizer, CannedReplyGenerator } from '../agent/canned-replies'
+import { GeminiReplyGenerator, VOICE_SYSTEM_PROMPT } from '../agent/adapters/gemini-reply-generator'
 import { resolveStreamTts } from '../agent/adapters/provider-stream-tts'
 import { SensitiveTextGate } from '../agent/adapters/sensitive-text-gate'
 import { TwilioAudioOutput } from '../agent/adapters/twilio-media-stream'
@@ -16,6 +17,12 @@ export interface AgentRuntimeDeps {
   gate?: TextGate
   /** Idioma do STT (padrão pt, como no bridge). */
   language?: string
+  /** Trecho de abordagens aprendidas, somado ao prompt base (vazio = só o base). */
+  learnedPrompt?: string
+  /** Áudio (μ-law 8 kHz) tocado quando a resposta demora; sem ele, silêncio. */
+  fillerAudio?: Buffer
+  /** Cache de áudio das respostas prontas, compartilhado entre ligações (sem ele, cada sessão guarda o seu). */
+  cannedAudio?: Map<string, Buffer[]>
 }
 
 export interface AgentRuntime {
@@ -52,11 +59,14 @@ export function buildAgentSession(_callId: string, send: (json: string) => void,
   let bridgeRef: VoiceStreamBridge | null = null
   const output = new LazyTwilioOutput(() => bridgeRef?.streamSid ?? null, send)
   const session = new VoiceAgentSession({
-    generator: deps.generator ?? new GeminiReplyGenerator(),
-    synthesizer: deps.synthesizer ?? resolveStreamTts(),
+    generator: new CannedReplyGenerator(deps.generator ?? new GeminiReplyGenerator(undefined, { systemPrompt: deps.learnedPrompt ? `${VOICE_SYSTEM_PROMPT}
+
+${deps.learnedPrompt}` : VOICE_SYSTEM_PROMPT })),
+    synthesizer: new CachingSynthesizer(deps.synthesizer ?? resolveStreamTts(), deps.cannedAudio),
     output,
     gate: deps.gate ?? new SensitiveTextGate(),
     onHandoff: deps.onHandoff,
+    config: deps.fillerAudio ? { fillerAudio: deps.fillerAudio } : undefined,
   })
   const bridge = new VoiceStreamBridge({ session, stt: deps.stt, language: deps.language ?? 'pt' })
   bridgeRef = bridge
