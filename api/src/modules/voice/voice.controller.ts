@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common'
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseInterceptors } from '@nestjs/common'
 import { FileInterceptor } from '@nestjs/platform-express'
 import { Throttle } from '@nestjs/throttler'
 import { NoTenant } from '../auth/no-tenant.decorator'
@@ -7,8 +7,9 @@ import { ROLE_RANK, isPanelRole } from '../panel-auth/panel-roles'
 import { requestCtx } from '../pilot/compliance/audit.service'
 import { VoiceService } from './voice.service'
 import { VoiceSettingsService } from './voice-settings.service'
-import { ImportRecordingDto, ListCallsQuery, PlaceCallDto, UpdateSettingsDto } from './voice.dto'
+import { AnalysisQuery, ImportRecordingDto, ListCallsQuery, PlaceCallDto, UpdateSettingsDto } from './voice.dto'
 import { VoiceImportService } from './voice-import.service'
+import { VoiceAnalysisService } from './voice-analysis.service'
 import { MAX_AUDIO_BYTES, UploadedAudio } from './audio-file'
 
 /**
@@ -18,7 +19,7 @@ import { MAX_AUDIO_BYTES, UploadedAudio } from './audio-file'
 @Controller(['voice', 'pilot/voice'])
 @NoTenant()
 export class VoiceController {
-  constructor(private readonly voice: VoiceService, private readonly settings: VoiceSettingsService, private readonly imports: VoiceImportService) {}
+  constructor(private readonly voice: VoiceService, private readonly settings: VoiceSettingsService, private readonly imports: VoiceImportService, private readonly conversations: VoiceAnalysisService) {}
 
   @Roles('viewer') @Get('status')
   status() {
@@ -54,6 +55,18 @@ export class VoiceController {
   @UseInterceptors(FileInterceptor('audio', { limits: { fileSize: MAX_AUDIO_BYTES, files: 1, fields: 5 } }))
   importRecording(@UploadedFile() file: UploadedAudio | undefined, @Body() dto: ImportRecordingDto, @Req() req: any) {
     return this.imports.import(dto, file, requestCtx(req))
+  }
+
+  /** Envia a gravação ao provedor de transcrição (tem custo). Responde na hora; o resultado aparece na ligação. */
+  @Roles('manager') @Throttle({ default: { limit: 20, ttl: 60_000 } }) @Post('calls/:id/transcribe') @HttpCode(202)
+  transcribe(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.conversations.requestTranscription(id, requestCtx(req))
+  }
+
+  /** Leitura da conversa (perguntas, objeções, ritmo, sinais). Só manager+, como a transcrição. */
+  @Roles('manager') @Get('calls/:id/analysis')
+  analysis(@Param('id', ParseUUIDPipe) id: string, @Query() q: AnalysisQuery, @Req() req: any) {
+    return this.conversations.analysis(id, q.leadSpeaker, requestCtx(req))
   }
 
   @Roles('viewer') @Get('settings')

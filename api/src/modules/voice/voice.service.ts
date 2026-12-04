@@ -417,17 +417,31 @@ export class VoiceService implements OnModuleInit {
     try { await this.telephony.deleteRecording(ref) } catch { this.log.error('Falha ao descartar gravação no provedor (apagar manualmente)') }
   }
 
+  /** Áudio de onde ele estiver: nosso storage (importado, cifrado) ou o provedor de telefonia. */
+  private async loadAudio(call: { recording_url_ref: string | null; audio_key_enc?: string | null; audio_mime?: string | null }) {
+    if (!call.audio_key_enc) return this.telephony.fetchRecordingAudio(this.crypto.decrypt(call.recording_url_ref!))
+    const sealed = await this.storage.get(this.crypto.decrypt(call.audio_key_enc))
+    return { audio: this.crypto.decryptBytes(sealed), mime: call.audio_mime ?? 'audio/mpeg' }
+  }
+
   /** Baixa o áudio de forma transitória, transcreve e guarda os segmentos criptografados. Nunca loga conteúdo. */
   async transcribe(callId: string, db: Db = this.pg): Promise<'done' | 'failed' | 'skipped'> {
-    const call = (await db.query(`SELECT id, recording_url_ref, transcript_status FROM horizon_agent.voice_calls WHERE id = $1`, [callId])).rows[0]
-    if (!call?.recording_url_ref || call.transcript_status === 'done') return 'skipped'
+    const call = (await db.query(`SELECT id, recording_url_ref, audio_key_enc, audio_mime, transcript_status FROM horizon_agent.voice_calls WHERE id = $1`, [callId])).rows[0]
+    if (!(call?.recording_url_ref || call?.audio_key_enc) || call.transcript_status === 'done') return 'skipped'
     if (!this.stt.status().ready) {
       await db.query(`UPDATE horizon_agent.voice_calls SET transcript_status = 'disabled' WHERE id = $1`, [callId])
       return 'skipped'
     }
     try {
-      const { audio, mime } = await this.telephony.fetchRecordingAudio(this.crypto.decrypt(call.recording_url_ref))
+      const { audio, mime } = await this.loadAudio(call)
       const out = await this.stt.transcribe(audio, { mime, language: 'pt' })
+      // O titular pode ter sido eliminado ou anonimizado enquanto o provedor transcrevia: então nada é guardado.
+      const alive = await db.query(
+        `SELECT 1 FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id
+         WHERE c.id = $1 AND l.anonymized_at IS NULL AND (c.recording_url_ref IS NOT NULL OR c.audio_key_enc IS NOT NULL)`,
+        [callId],
+      )
+      if (!alive.rowCount) return 'skipped'
       const flag = flagSensitive(out.segments.map((s) => s.text).join(' '))
       await db.query(
         `INSERT INTO horizon_agent.voice_transcripts (call_id, segments_enc, language, provider, contains_sensitive) VALUES ($1, $2, $3, $4, $5)

@@ -301,3 +301,22 @@ Antes de usar em produção:
 5. Incluir o R2 como subprocessador de gravações em `docs/lgpd/`.
 
 Falta (etapa seguinte): transcrever e analisar a gravação importada.
+
+## 12. Transcrever e analisar
+
+| Rota (papel manager) | O que faz |
+|---|---|
+| `POST /voice/calls/:id/transcribe` | Decifra o áudio, envia ao provedor de STT e guarda a transcrição cifrada. Responde 202; o andamento fica em `transcript_status`. 409 se já feita ou em andamento |
+| `GET /voice/calls/:id/analysis?leadSpeaker=` | Leitura da conversa, calculada na hora (nada novo é guardado). Auditada como leitura de transcrição |
+
+Sem `leadSpeaker`, a resposta traz só os falantes, com um trecho de cada, para a pessoa escolher quem é o lead. O sistema não adivinha.
+
+A análise traz, por falante: turnos, palavras, fatia da fala, segundos e palavras por minuto (`null` sem horários). Do lead: perguntas, objeções (classificador por palavras-chave), pedido para parar e sinais (`pediu_para_parar`, `sem_interesse`, `objecao_repetida`, `terminou_em_objecao`, `respostas_curtas`, `participacao_caiu`).
+
+Limites:
+- São **contagens e palavras-chave, não compreensão**. Não há leitura de tom de voz nem de emoção. `pediu_para_parar` **não bloqueia ninguém sozinho**.
+- Separar quem falou depende do provedor: use `STT_PROVIDER=elevenlabs`. O adaptador compatível com OpenAI não separa falantes, e sem isso não há leitura do lead.
+- O ritmo inclui as pausas dentro de cada fala. Os limiares dos sinais são escolhas iniciais, não calibradas com conversas reais.
+- Se o processo cair durante a transcrição, a ligação fica `pending` (mesmo limite da seção 9).
+- **O áudio vai para um provedor externo, possivelmente com dado de saúde.** Não usar com lead real antes do parecer jurídico.
+- Nunca testado com provedor de STT real.

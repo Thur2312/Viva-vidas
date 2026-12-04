@@ -16,6 +16,11 @@ export class ImportRecordingDto {
   @IsOptional() @IsISO8601() recordedAt?: string
 }
 
+export class AnalysisQuery {
+  /** Identificador do falante que é o lead, como veio na transcrição. */
+  @IsOptional() @IsString() @MaxLength(40) leadSpeaker?: string
+}
+
 export class ListCallsQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize?: number

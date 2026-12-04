@@ -17,6 +17,7 @@ import { DisabledRecordingStorage, R2RecordingStorage, RecordingStorage, resolve
 import { RECORDING_STORAGE } from './voice.tokens'
 import { VoiceModule } from './voice.module'
 import { VoiceService } from './voice.service'
+import { STT } from './voice.tokens'
 
 const SECRET = 'voice-import-secret-' + 'k'.repeat(32)
 const LEAD = '11111111-1111-4111-8111-111111111111'
@@ -31,6 +32,10 @@ class FakeDb {
   insertError: any = null
   completes = 1
   withAudio: any[] = []
+  call: any = null
+  transcript: any = null
+  claims = 1
+  alive = true
   async query(text: string, params: any[] = []) {
     const sql = text.replace(/\s+/g, ' ').trim()
     this.queries.push({ sql, params })
@@ -47,6 +52,12 @@ class FakeDb {
       if (this.insertError) throw this.insertError
       return { rows: [], rowCount: 1 }
     }
+    if (/AS has_recording, l\.opt_out/.test(sql)) return ok(this.call ? [this.call] : [])
+    if (/SET transcript_status = 'pending' WHERE id = \$1 AND tenant/.test(sql)) return { rows: [], rowCount: this.claims }
+    if (/SELECT id, recording_url_ref, audio_key_enc, audio_mime/.test(sql)) return ok(this.withAudio)
+    if (/l\.anonymized_at IS NULL AND \(c\.recording_url_ref/.test(sql)) return ok(this.alive ? [{}] : [])
+    if (/INSERT INTO horizon_agent\.voice_transcripts/.test(sql)) { this.transcript = { segments_enc: params[1], contains_sensitive: params[4] }; return { rows: [], rowCount: 1 } }
+    if (/SELECT t\.segments_enc, t\.contains_sensitive/.test(sql)) return ok(this.transcript ? [this.transcript] : [])
     if (/SET status = 'completed' WHERE id = \$1 AND audio_key_enc IS NOT NULL/.test(sql)) return { rows: [], rowCount: this.completes }
     if (/SELECT id, recording_url_ref, audio_key_enc FROM horizon_agent\.voice_calls/.test(sql)) return ok(this.withAudio)
     return { rows: [], rowCount: 1 }
@@ -69,6 +80,15 @@ describe('Importar gravação (HTTP, banco e storage falsos)', () => {
   let app: INestApplication
   let db: FakeDb
   let storage: MemoryStorage
+  let heard: Buffer[] = []
+  const stt = {
+    id: 'fake',
+    status: () => ({ provider: 'fake', configured: true, ready: true, missing: [] }),
+    transcribe: async (audio: Buffer) => {
+      heard.push(audio)
+      return { language: 'pt', segments: [{ speaker: 's0', text: 'Bom dia', start: 0, end: 1 }, { speaker: 's1', text: 'Quanto custa?', start: 1, end: 2 }] }
+    },
+  }
   const tok = (role: keyof typeof USERS) => `Bearer ${signAccessToken({ id: USERS[role], tenant: 'alberto', role }, SECRET)}`
   const send = (file: Buffer | null = MP3, fields: Record<string, string> = {}, role: keyof typeof USERS = 'manager') => {
     const r = request(app.getHttpServer()).post('/voice/recordings/import').set('Authorization', tok(role))
@@ -87,6 +107,7 @@ describe('Importar gravação (HTTP, banco e storage falsos)', () => {
     })
       .overrideProvider(PgService).useValue(db)
       .overrideProvider(RECORDING_STORAGE).useValue(storage)
+      .overrideProvider(STT).useValue(stt)
       .compile()
     app = mod.createNestApplication()
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }))
@@ -95,7 +116,8 @@ describe('Importar gravação (HTTP, banco e storage falsos)', () => {
   })
   afterAll(async () => { await app.close(); clearSubjectHooks(); process.env = { ...saved } })
   beforeEach(() => {
-    Object.assign(db, { queries: [], lead: { id: LEAD, opt_out: false, anonymized_at: null }, consent: true, duplicate: false, insertError: null, completes: 1, withAudio: [] })
+    Object.assign(db, { queries: [], lead: { id: LEAD, opt_out: false, anonymized_at: null }, consent: true, duplicate: false, insertError: null, completes: 1, withAudio: [], call: null, transcript: null, claims: 1, alive: true })
+    heard = []
     storage.objects.clear(); storage.failPut = false; storage.failDelete = false
   })
 
@@ -170,6 +192,57 @@ describe('Importar gravação (HTTP, banco e storage falsos)', () => {
     db.completes = 0
     await send().expect(422)
     expect(storage.objects.size).toBe(0)
+  })
+
+  describe('transcrição e análise', () => {
+    const ID = '22222222-2222-4222-8222-222222222222'
+    const server = () => request(app.getHttpServer())
+    const ask = (role: keyof typeof USERS = 'manager') => server().post(`/voice/calls/${ID}/transcribe`).set('Authorization', tok(role))
+    const read = (query = '', role: keyof typeof USERS = 'manager') => server().get(`/voice/calls/${ID}/analysis${query}`).set('Authorization', tok(role))
+    const seed = () => {
+      const c = new CryptoService()
+      storage.objects.set('voz/alberto/x', c.encryptBytes(MP3))
+      db.call = { has_recording: true, opt_out: false, anonymized_at: null }
+      db.withAudio = [{ id: ID, recording_url_ref: null, audio_key_enc: c.encrypt('voz/alberto/x'), audio_mime: 'audio/mpeg', transcript_status: 'pending' }]
+    }
+    const settle = () => new Promise((r) => setTimeout(r, 50))
+
+    it('decifra o áudio, transcreve, guarda cifrado e entrega a leitura', async () => {
+      seed()
+      await ask().expect(202)
+      await settle()
+      expect(heard).toEqual([MP3])
+      expect(db.transcript.segments_enc).toMatch(/^enc:v1:/)
+      const first = await read().expect(200)
+      expect(first.body).toMatchObject({ leadSpeaker: null, lead: null })
+      const r = await read('?leadSpeaker=s1').expect(200)
+      expect(r.body.lead.questions).toEqual(['Quanto custa?'])
+    })
+
+    it('titular anonimizado durante a transcrição: nada é guardado', async () => {
+      seed()
+      db.alive = false
+      await ask().expect(202)
+      await settle()
+      expect(db.transcript).toBeNull()
+    })
+
+    it('papéis e recusas', async () => {
+      seed()
+      await ask('viewer').expect(403)
+      await read('', 'viewer').expect(403)
+      await read().expect(404)
+      db.claims = 0
+      await ask().expect(409)
+      db.call.opt_out = true
+      await ask().expect(422)
+      db.call = { has_recording: false, opt_out: false, anonymized_at: null }
+      await ask().expect(422)
+      db.call = null
+      await ask().expect(404)
+      await settle()
+      expect(heard).toHaveLength(0)
+    })
   })
 
   describe('LGPD', () => {
