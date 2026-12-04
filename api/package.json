@@ -15,6 +15,7 @@
     "panel:reset-password": "ts-node scripts/reset-panel-password.ts",
     "voice:latency": "ts-node scripts/voice-latency.ts",
     "voice:analyze": "ts-node scripts/voice-analyze-file.ts",
+    "voice:storage-check": "ts-node scripts/voice-storage-check.ts",
     "eval": "ts-node src/modules/pilot/brain/eval/run-eval.ts",
     "start:prod": "node dist/src/main",
     "lint": "eslint \"{src,test}/**/*.ts\" --fix",
