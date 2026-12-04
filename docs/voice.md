@@ -275,3 +275,29 @@ Se `VOICE_WEBHOOK_BASE_URL` tiver prefixo de caminho (ex.: `https://host/api`), 
 ### 10.9 Antes do deploy: janelas gravadas (regressão do modo operador)
 
 Desde esta entrega os portões exigem **a janela da política do país E a do painel**. No Brasil a política é seg-sex 09:00-18:00: uma janela do painel mais larga (ex.: sábado, ou até 20:00) **deixa de valer** no modo operador, e `pais_sem_politica` recusa números fora de BR, EUA/Canadá e UE. **Antes do deploy**, conferir `call_window` gravado em `voice_settings` e se há leads fora desses países. Esta decisão foi aceita e é só documentada.
+
+## 11. Importar gravação
+
+Conversa feita fora do sistema, enviada como arquivo e ligada a um lead. Nenhuma ligação é discada. **Testado só com dublês: nunca rodou contra o R2 real, e a migration 015 nunca rodou num Postgres real.**
+
+`POST /voice/recordings/import` (ou `/pilot/voice/...`), papel manager, `multipart/form-data`:
+
+| Campo | Conteúdo |
+|---|---|
+| `audio` | arquivo mp3, wav, m4a ou ogg, até 20 MB. O tipo é conferido pelo conteúdo, não pelo nome |
+| `leadId` | UUID do lead |
+| `recordingNoticeConfirmed` | `true`: quem importa declara que o contato foi avisado da gravação |
+| `recordedAt` | opcional, ISO 8601; não pode ser futura nem mais antiga que a retenção |
+
+Recusas (422): lead inexistente, anonimizado, com opt-out ou marketing revogado, ou sem consentimento ativo de `atendimento`. Arquivo repetido para o mesmo lead: 409. Sem storage configurado: 503.
+
+Dados: a ligação fica com `mode='imported'`, `provider='import'`, `consent_basis='declarado_na_importacao'`. O áudio é cifrado pela aplicação (AES-256-GCM, `PILOT_DATA_KEY`) antes de ir ao bucket; o banco guarda a chave do objeto também cifrada. Anonimização, eliminação e retenção apagam o objeto; se o storage falhar, o pedido não é dado como concluído. **Perder a `PILOT_DATA_KEY` é perder os áudios.**
+
+Antes de usar em produção:
+1. Aplicar a migration `015` **antes** de subir esta versão: a listagem de ligações já usa as colunas novas.
+2. Criar o bucket privado e um token restrito a ele; preencher `VOICE_R2_*`.
+3. nginx: o limite padrão de corpo é 1 MB. Dar `client_max_body_size 21m;` só ao `location` da rota de importação.
+4. O painel ainda não tem tela de envio. O BFF no Vercel limita o corpo (cerca de 4,5 MB), então a tela terá de resolver isso.
+5. Incluir o R2 como subprocessador de gravações em `docs/lgpd/`.
+
+Falta (etapa seguinte): transcrever e analisar a gravação importada.

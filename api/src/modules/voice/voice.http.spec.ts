@@ -22,6 +22,11 @@ const TOKEN = 'token-http-0000'
 const SID = 'CA' + 'a'.repeat(32)
 const LEAD = '11111111-1111-4111-8111-111111111111'
 const CALL = '22222222-2222-4222-8222-222222222222'
+// Quinta-feira, 12h em São Paulo: dentro da janela de ligação da política do Brasil (seg-sex 09-18).
+// Sem fixar a data, o resultado dos testes mudaria conforme a hora em que rodam.
+const NOW = new Date('2026-12-03T15:00:00Z')
+/** Só a data é simulada; os timers continuam reais para o servidor HTTP funcionar. */
+const REAL_TIMERS = ['hrtime', 'nextTick', 'performance', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] as const
 
 // O JwtStrategy confere o usuario no banco: o banco falso devolve um usuario ativo para cada papel.
 const USERS = { viewer: '33333333-3333-4333-8333-000000000001', manager: '33333333-3333-4333-8333-000000000002', owner: '33333333-3333-4333-8333-000000000003' } as const
@@ -90,6 +95,7 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
   const clean = () => { for (const k of ['STT_API_KEY', 'ELEVENLABS_API_KEY', 'TTS_PROVIDER', 'GEMINI_API_KEY', 'VOICE_AGENT_DISCLOSURE', 'TWILIO_ACCOUNT_SID', 'TWILIO_AUTH_TOKEN', 'TWILIO_VOICE_NUMBER', 'VOICE_WEBHOOK_BASE_URL', 'VOICE_OPERATOR_PHONE', 'VOICE_DNC_ENABLED']) delete process.env[k] }
 
   beforeAll(async () => {
+    jest.useFakeTimers({ now: NOW, doNotFake: [...REAL_TIMERS] })
     process.env.SECRETKEY = SECRET
     process.env.NODE_ENV = 'test'
     db = new FakeDb()
@@ -119,7 +125,7 @@ describe('Voz (HTTP, banco e provedor falsos)', () => {
     app.useGlobalFilters(new SafeExceptionFilter())
     await app.init()
   })
-  afterAll(async () => { await app.close(); clearSubjectHooks(); process.env = { ...saved } })
+  afterAll(async () => { await app.close(); clearSubjectHooks(); process.env = { ...saved }; jest.useRealTimers() })
   beforeEach(() => {
     clean(); fetchCalls = []; fetchOk = true; sttReady = false
     db.queries = []; db.runningAgentCalls = 0; db.consent = true; db.seenEvents.clear(); db.eventInserts = 0
