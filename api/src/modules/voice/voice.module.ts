@@ -8,6 +8,7 @@ import { resolveStt } from './providers/stt'
 import { resolveRecordingStorage } from './storage/recording-storage'
 import { VoiceImportService } from './voice-import.service'
 import { VoiceAnalysisService } from './voice-analysis.service'
+import { ContactBlockService } from './contact-block.service'
 import { DynamicTts } from './providers/tts'
 import { voiceEnv } from './voice.config'
 import { DNC_CHECKER, RECORDING_STORAGE, STT, TELEPHONY, TTS } from './voice.tokens'
@@ -25,7 +26,7 @@ import { VoiceStreamGateway } from './stream/voice-stream.gateway'
   imports: [PilotModule, PgModule],
   controllers: [VoiceController, VoiceWebhooksController],
   providers: [
-    CryptoService, VoiceService, VoiceImportService, VoiceAnalysisService, VoiceSettingsService, VoiceStreamGateway,
+    CryptoService, VoiceService, VoiceImportService, VoiceAnalysisService, ContactBlockService, VoiceSettingsService, VoiceStreamGateway,
     { provide: RECORDING_STORAGE, useFactory: () => resolveRecordingStorage() },
     // Sem credenciais, cada adaptador reporta "não configurado" e falha fechado.
     {

@@ -10,6 +10,7 @@ import { CryptoService } from '../pilot/compliance/crypto.service'
 import { maskPhone } from '../pilot/compliance/phone'
 import { flagSensitive } from '../pilot/compliance/redaction'
 import { registerSubjectHook, SubjectDataHook } from '../pilot/compliance/subject-hooks'
+import { activePhoneBlock } from './contact-block.rules'
 import { ParsedRecording, ParsedStatus, ProviderNotConfiguredError, TelephonyAdapter } from './telephony/telephony.types'
 import { SttProvider } from './providers/stt'
 import { TtsProvider } from './providers/tts'
@@ -115,9 +116,11 @@ export class VoiceService implements OnModuleInit {
     let dnc: { configured: boolean; blocked?: boolean } | null = null
     const canContact = lead ? await this.consents.canContact(lead, db) : null
     const hasConsent = lead ? await this.consents.hasActive(lead.id, 'atendimento', db) : false
+    // lead anonimizado já é recusado antes; sem número não há o que consultar
+    const phoneBlock = lead && phoneE164 ? await activePhoneBlock(db, voiceEnv.tenant(), lead.id, this.crypto.hashPhone(lead.phone), now) : null
     // DNC só é consultado se todo o resto já passou (evita consulta externa desnecessária com o número).
     let gate: GateFailure | null = evaluateGates({
-      lead, canContact, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
+      lead, canContact, phoneBlock, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
       dncEnabled: false, dnc: null, phoneE164, policy, mode, aiDisclosureText: voiceEnv.agentDisclosure(),
     })
     if (!gate && s.dncEnabled) {
@@ -126,7 +129,7 @@ export class VoiceService implements OnModuleInit {
         try { dnc = { configured: true, blocked: await this.dnc.isBlocked(phoneE164!) } } catch { dnc = { configured: true, blocked: true } } // erro = bloqueia
       }
       gate = evaluateGates({
-        lead, canContact, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
+        lead, canContact, phoneBlock, hasAtendimentoConsent: hasConsent, announcementText: s.announcementText, window: s.callWindow, now,
         dncEnabled: true, dnc, phoneE164, policy, mode, aiDisclosureText: voiceEnv.agentDisclosure(),
       })
     }
@@ -497,7 +500,13 @@ export class VoiceService implements OnModuleInit {
             [leadId],
           )
         ).rows.map((t: any) => ({ call_id: t.call_id, language: t.language, created_at: t.created_at, segments: JSON.parse(this.crypto.decrypt(t.segments_enc)) }))
-        return { calls, transcripts }
+        const contactBlocks = (
+          await db.query(
+            `SELECT kind, until, source, created_at, notice_sent_at, revoked_at, revoke_reason FROM horizon_agent.contact_blocks WHERE lead_id = $1 ORDER BY created_at`,
+            [leadId],
+          )
+        ).rows
+        return { calls, transcripts, contactBlocks }
       },
       anonymizeLead: async (leadId, _ctx, db) => {
         const rows = await withRefs(leadId, db)
@@ -508,6 +517,8 @@ export class VoiceService implements OnModuleInit {
       },
       eraseLead: async (leadId, _ctx, db) => ({ voiceRecordings: await this.deleteRecordings(await withRefs(leadId, db), db) }), // linhas caem por cascata
       purgeExpired: async (now, _ctx, db) => {
+        // pausa vencida de lead já eliminado não serve mais para nada: o hash do número sai junto
+        await db.query(`DELETE FROM horizon_agent.contact_blocks WHERE tenant = $1 AND lead_id IS NULL AND kind = 'pausa' AND until < $2`, [voiceEnv.tenant(), now])
         const exp = (
           await db.query(
             `SELECT id, recording_url_ref, audio_key_enc FROM horizon_agent.voice_calls

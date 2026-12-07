@@ -320,3 +320,23 @@ Limites:
 - Se o processo cair durante a transcrição, a ligação fica `pending` (mesmo limite da seção 9).
 - **O áudio vai para um provedor externo, possivelmente com dado de saúde.** Não usar com lead real antes do parecer jurídico.
 - Nunca testado com provedor de STT real.
+
+## 13. Pausa e bloqueio de ligações
+
+Separado do `opt_out` (todos os canais, permanente). Aqui só o **telefone** é afetado; WhatsApp segue liberado.
+
+| Tipo | Quando | Prazo |
+|---|---|---|
+| `pausa` | "agora não" | 1 ou 2 meses (padrão 2) |
+| `bloqueio` | "não me ligue mais" | sem prazo |
+
+Rotas (também sob `/pilot/voice`):
+
+- `POST /voice/contact-blocks` (manager): `{ leadId, kind, source: ligacao|mensagem|outro, months?, callId? }`. A resposta traz `notice`, o texto para **uma pessoa** enviar. O sistema não envia.
+- `GET /voice/leads/:leadId/contact-blocks` (viewer): histórico.
+- `POST /voice/contact-blocks/:id/notice-sent` (manager): registra que o aviso foi enviado.
+- `POST /voice/contact-blocks/:id/revoke` (owner): `{ reason: titular_pediu_contato|registrado_por_engano }`. A linha é mantida.
+
+A ligação é recusada com `telefone_em_pausa` ou `telefone_bloqueado`. O bloqueio vale pelo lead **e** pelo hash do número, por isso sobrevive à eliminação dos dados e a um novo cadastro (depende de `PILOT_PHONE_SALT` não mudar). A análise da conversa devolve `suggestedBlock`; nada é bloqueado sozinho.
+
+Antes de publicar: aplicar a migration 016 (o `deploy.sh` faz isso antes de reiniciar). Opcional: `VOICE_NOTICE_CONTACT`. Pendente de jurídico: prazos, texto do aviso e guarda do hash após a eliminação. Ainda sem tela no painel.

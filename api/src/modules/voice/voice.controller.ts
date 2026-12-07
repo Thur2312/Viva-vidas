@@ -7,9 +7,10 @@ import { ROLE_RANK, isPanelRole } from '../panel-auth/panel-roles'
 import { requestCtx } from '../pilot/compliance/audit.service'
 import { VoiceService } from './voice.service'
 import { VoiceSettingsService } from './voice-settings.service'
-import { AnalysisQuery, ImportRecordingDto, ListCallsQuery, PlaceCallDto, UpdateSettingsDto } from './voice.dto'
+import { AnalysisQuery, CreateContactBlockDto, RevokeContactBlockDto, ImportRecordingDto, ListCallsQuery, PlaceCallDto, UpdateSettingsDto } from './voice.dto'
 import { VoiceImportService } from './voice-import.service'
 import { VoiceAnalysisService } from './voice-analysis.service'
+import { ContactBlockService } from './contact-block.service'
 import { MAX_AUDIO_BYTES, UploadedAudio } from './audio-file'
 
 /**
@@ -19,7 +20,7 @@ import { MAX_AUDIO_BYTES, UploadedAudio } from './audio-file'
 @Controller(['voice', 'pilot/voice'])
 @NoTenant()
 export class VoiceController {
-  constructor(private readonly voice: VoiceService, private readonly settings: VoiceSettingsService, private readonly imports: VoiceImportService, private readonly conversations: VoiceAnalysisService) {}
+  constructor(private readonly voice: VoiceService, private readonly settings: VoiceSettingsService, private readonly imports: VoiceImportService, private readonly conversations: VoiceAnalysisService, private readonly blocks: ContactBlockService) {}
 
   @Roles('viewer') @Get('status')
   status() {
@@ -67,6 +68,28 @@ export class VoiceController {
   @Roles('manager') @Get('calls/:id/analysis')
   analysis(@Param('id', ParseUUIDPipe) id: string, @Query() q: AnalysisQuery, @Req() req: any) {
     return this.conversations.analysis(id, q.leadSpeaker, requestCtx(req))
+  }
+
+  /** Registra que o contato pediu para não receber ligações. A resposta traz o aviso para uma pessoa enviar. */
+  @Roles('manager') @Post('contact-blocks')
+  createBlock(@Body() dto: CreateContactBlockDto, @Req() req: any) {
+    return this.blocks.create(dto, requestCtx(req))
+  }
+
+  @Roles('viewer') @Get('leads/:leadId/contact-blocks')
+  listBlocks(@Param('leadId', ParseUUIDPipe) leadId: string) {
+    return this.blocks.list(leadId)
+  }
+
+  @Roles('manager') @Post('contact-blocks/:id/notice-sent') @HttpCode(200)
+  noticeSent(@Param('id', ParseUUIDPipe) id: string, @Req() req: any) {
+    return this.blocks.markNoticeSent(id, requestCtx(req))
+  }
+
+  /** Voltar a ligar para quem pediu para parar é decisão do dono da conta. */
+  @Roles('owner') @Post('contact-blocks/:id/revoke') @HttpCode(200)
+  revokeBlock(@Param('id', ParseUUIDPipe) id: string, @Body() dto: RevokeContactBlockDto, @Req() req: any) {
+    return this.blocks.revoke(id, dto.reason, requestCtx(req))
   }
 
   @Roles('viewer') @Get('settings')

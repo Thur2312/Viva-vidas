@@ -23,6 +23,7 @@ export function isWithinWindow(now: Date, w: CallWindow): boolean {
 // ───────────────────────── Portões de conformidade ─────────────────────────
 export type GateCode =
   | 'lead_nao_encontrado' | 'lead_anonimizado' | 'contato_bloqueado' | 'sem_consentimento_atendimento'
+  | 'telefone_em_pausa' | 'telefone_bloqueado'
   | 'aviso_gravacao_ausente' | 'fora_da_janela' | 'dnc_sem_verificador' | 'dnc_bloqueado' | 'telefone_invalido' | 'pais_sem_politica' | 'aviso_ia_ausente' | 'agente_sem_idioma_no_pais'
 
 export interface GateFailure { code: GateCode; message: string }
@@ -31,6 +32,8 @@ export interface GateInput {
   lead: { id: string; phone: string; opt_out?: boolean; anonymized_at?: unknown } | null
   /** Resultado de ConsentService.canContact. */
   canContact: { allowed: boolean; reason: string } | null
+  /** Pedido de não receber ligação em vigor (tabela contact_blocks). */
+  phoneBlock?: 'pausa' | 'bloqueio' | null
   hasAtendimentoConsent: boolean
   announcementText: string | null | undefined
   window: CallWindow
@@ -50,6 +53,8 @@ const MSG: Record<GateCode, string> = {
   lead_nao_encontrado: 'Lead não encontrado.',
   lead_anonimizado: 'Lead anonimizado: não há como contatá-lo.',
   contato_bloqueado: 'Contato bloqueado: o lead pediu para não ser contatado ou revogou autorização.',
+  telefone_em_pausa: 'Este contato pediu para não receber ligações por um período. A pausa ainda está em vigor.',
+  telefone_bloqueado: 'Este contato pediu para não receber mais ligações.',
   sem_consentimento_atendimento: 'Sem consentimento ativo para a finalidade "atendimento". Registre-o antes de ligar.',
   aviso_gravacao_ausente: 'O texto do aviso de gravação não está configurado. Sem ele a ligação não é feita (a gravação exige aviso).',
   fora_da_janela: 'Fora da janela de horário permitida para ligações.',
@@ -71,6 +76,7 @@ export function evaluateGates(i: GateInput): GateFailure | null {
   if (!i.lead) return fail('lead_nao_encontrado')
   if (i.lead.anonymized_at || String(i.lead.phone).startsWith('anon:')) return fail('lead_anonimizado')
   if (i.lead.opt_out || !i.canContact || !i.canContact.allowed) return fail('contato_bloqueado')
+  if (i.phoneBlock) return fail(i.phoneBlock === 'bloqueio' ? 'telefone_bloqueado' : 'telefone_em_pausa')
   if (!i.hasAtendimentoConsent) return fail('sem_consentimento_atendimento')
   if (!i.announcementText || !i.announcementText.trim()) return fail('aviso_gravacao_ausente')
   if (!i.phoneE164) return fail('telefone_invalido')
