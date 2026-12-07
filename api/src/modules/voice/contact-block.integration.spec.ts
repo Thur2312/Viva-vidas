@@ -99,7 +99,9 @@ d('Pausa e bloqueio de telefone (banco real, com rollback)', () => {
   it('aviso é registrado uma vez; a exportação do titular inclui o pedido', async () => {
     const id = await lead()
     const block = await blocks.create({ leadId: id, kind: 'pausa', source: 'ligacao', months: 1 }, CTX, db(), NOW)
+    expect((await blocks.list(id, db()))[0].notice).toBe(block.notice)
     await blocks.markNoticeSent(block.id, CTX, db())
+    expect((await blocks.list(id, db()))[0].notice).toBeNull()
     await expect(blocks.markNoticeSent(block.id, CTX, db())).rejects.toMatchObject(refusedWith('aviso_ja_registrado'))
     const exported = (await subjects.exportLead(id, CTX, db())).extensions.voice as any
     expect(exported.contactBlocks[0]).toMatchObject({ kind: 'pausa', source: 'ligacao' })

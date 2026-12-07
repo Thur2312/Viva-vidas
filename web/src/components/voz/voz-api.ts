@@ -128,6 +128,8 @@ const BLOCK_MESSAGES: Record<string, string> = {
   lead_nao_encontrado: "Lead não encontrado.",
   lead_anonimizado: "Lead anonimizado: não há como contatá-lo.",
   contato_bloqueado: "Contato bloqueado: o lead pediu para não ser contatado ou revogou autorização.",
+  telefone_em_pausa: "Este contato pediu para não receber ligações por um período. A pausa ainda está em vigor.",
+  telefone_bloqueado: "Este contato pediu para não receber mais ligações.",
   sem_consentimento_atendimento: "Sem consentimento ativo para atendimento. Registre o consentimento do lead antes de ligar.",
   aviso_gravacao_ausente: "O aviso de gravação não está configurado. Sem ele a ligação não é feita.",
   fora_da_janela: "Fora da janela de horário permitida para ligações.",
