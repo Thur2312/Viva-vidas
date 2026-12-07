@@ -54,6 +54,8 @@ export class VoiceAnalysisService {
     if (!row) throw new NotFoundException({ code: 'sem_transcricao', message: 'Esta ligação ainda não tem transcrição.' })
     const result = analyzeConversation(JSON.parse(this.crypto.decrypt(row.segments_enc)), leadSpeaker)
     await this.audit.log({ ...ctx, action: 'voice.transcript.read', entity: 'voice_call', entityId: callId, details: { via: 'analise' } }, db)
-    return { ...result, containsSensitive: !!row.contains_sensitive }
+    // Só sugestão: quem registra o bloqueio é uma pessoa, depois de conferir a conversa.
+    const suggestedBlock = result.lead?.stopRequested ? 'bloqueio' : result.lead?.signals.includes('sem_interesse') ? 'pausa' : null
+    return { ...result, suggestedBlock, containsSensitive: !!row.contains_sensitive }
   }
 }

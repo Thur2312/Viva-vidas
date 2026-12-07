@@ -2,6 +2,7 @@ import { IsBoolean, IsIn, IsISO8601, IsInt, IsObject, IsOptional, IsString, IsUU
 import { Type } from 'class-transformer'
 import { CallWindow } from './voice.config'
 import { CALL_STATUSES } from './voice.types'
+import { BLOCK_KINDS, BLOCK_SOURCES, BlockKind, PAUSE_MONTHS, REVOKE_REASONS } from './contact-block.rules'
 
 export class PlaceCallDto {
   @IsUUID() leadId!: string
@@ -14,6 +15,19 @@ export class ImportRecordingDto {
   @IsIn(['true'], { message: 'Confirme que o contato foi avisado da gravação.' }) recordingNoticeConfirmed!: string
   /** Quando a conversa aconteceu. Vazio = agora. */
   @IsOptional() @IsISO8601() recordedAt?: string
+}
+
+export class CreateContactBlockDto {
+  @IsUUID() leadId!: string
+  @IsIn(BLOCK_KINDS as unknown as string[]) kind!: BlockKind
+  @IsIn(BLOCK_SOURCES as unknown as string[]) source!: string
+  /** Só vale para pausa. Vazio = 2 meses. */
+  @IsOptional() @IsIn(PAUSE_MONTHS as unknown as number[]) months?: number
+  @IsOptional() @IsUUID() callId?: string
+}
+
+export class RevokeContactBlockDto {
+  @IsIn(REVOKE_REASONS as unknown as string[]) reason!: string
 }
 
 export class AnalysisQuery {
