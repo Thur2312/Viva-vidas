@@ -194,8 +194,9 @@ d('Conversas (banco real, com rollback, HTTP com gateway falso)', () => {
     await client.query(`UPDATE horizon_agent.conversations SET created_at = '2026-03-10T02:30:00Z' WHERE id = $1`, [lead1.conversationId])
     await client.query(
       `INSERT INTO horizon_agent.agent_drafts (conversation_id, trigger_message_id, draft_body, model, created_at, human_action, similarity)
-       VALUES ($1,$2,$3,'teste','2026-03-10T02:31:00Z','editou',0.6), ($1,$4,$3,'teste','2026-03-10T14:01:00Z','diferente',0.1), ($1,$4,$3,'teste','2026-03-10T14:02:00Z',NULL,NULL)`,
-      [lead1.conversationId, lead1.messageId, crypto.encrypt('x'), lead2.messageId],
+       VALUES ($1,$2,$3,'teste','2026-03-10T02:31:00Z','editou',0.6), ($1,$4,$3,'teste','2026-03-10T14:01:00Z','diferente',0.1), ($1,$5,$3,'teste','2026-03-10T14:02:00Z',NULL,NULL)`,
+      // um rascunho por mensagem gatilho (índice único da migration 011)
+      [lead1.conversationId, lead1.messageId, crypto.encrypt('x'), lead2.messageId, reply2.messageId],
     )
 
     // só o dia 09 (SP): contém a 1ª mensagem (23:30 SP) e nada do dia 10
