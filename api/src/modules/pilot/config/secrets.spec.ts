@@ -1,6 +1,5 @@
 import { randomBytes } from 'crypto'
 import { SecretsService, SECRET_DEFS } from './secrets.service'
-import { PlaybookService, PLAYBOOK_TEMPLATE } from './playbook.service'
 
 const ctx = { actor: 'u1' }
 

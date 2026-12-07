@@ -13,7 +13,8 @@ import { registerSubjectHook, SubjectDataHook } from '../pilot/compliance/subjec
 import { ParsedRecording, ParsedStatus, ProviderNotConfiguredError, TelephonyAdapter } from './telephony/telephony.types'
 import { SttProvider } from './providers/stt'
 import { TtsProvider } from './providers/tts'
-import { DNC_CHECKER, DncChecker, STT, TELEPHONY, TTS } from './voice.tokens'
+import { DNC_CHECKER, DncChecker, RECORDING_STORAGE, STT, TELEPHONY, TTS } from './voice.tokens'
+import { DisabledRecordingStorage, RecordingStorage } from './storage/recording-storage'
 import { VoiceSettingsService } from './voice-settings.service'
 import { evaluateGates, GateFailure, isTerminal, nextStatus } from './voice-gates'
 import { missingOf, toE164, voiceEnv } from './voice.config'
@@ -25,6 +26,7 @@ import { CALL_STATUSES, CallStatus, TranscriptSegment } from './voice.types'
 import type { HandoffReason } from './agent/agent.types'
 
 const DAY = 86_400_000
+type RecordingRow = { id: string; recording_url_ref: string | null; audio_key_enc: string | null }
 /** Motivos aceitos na auditoria da passagem ao humano; qualquer outro valor vira 'erro' (nunca texto livre). */
 const HANDOFF_REASONS: readonly HandoffReason[] = ['sensivel', 'portao_falhou', 'nao_entendeu', 'pedido_do_lead', 'erro']
 const ACTIVE_WINDOW_MS = 15 * 60_000
@@ -48,6 +50,7 @@ export class VoiceService implements OnModuleInit {
     private readonly consents: ConsentService,
     private readonly audit: AuditService,
     private readonly crypto: CryptoService,
+    @Optional() @Inject(RECORDING_STORAGE) private readonly storage: RecordingStorage = new DisabledRecordingStorage(),
   ) {}
 
   onModuleInit() {
@@ -66,6 +69,7 @@ export class VoiceService implements OnModuleInit {
       telephony: { provider: tel.provider, configured: tel.configured, ready, missing: telMissing },
       tts: this.tts.status(),
       stt: this.stt.status(),
+      storage: this.storage.status(),
       recording: {
         announcementConfigured: s.announcementConfigured,
         announcementVersion: s.announcementVersion,
@@ -194,7 +198,7 @@ export class VoiceService implements OnModuleInit {
     const rows = (
       await db.query(
         `SELECT c.id, c.lead_id, l.name AS lead_name, l.phone AS lead_phone, c.direction, c.status, c.failure_reason, c.requested_at,
-                c.started_at, c.answered_at, c.ended_at, c.duration_sec, (c.recording_url_ref IS NOT NULL) AS has_recording,
+                c.started_at, c.answered_at, c.ended_at, c.duration_sec, (c.recording_url_ref IS NOT NULL OR c.audio_key_enc IS NOT NULL) AS has_recording, c.mode,
                 c.recording_consent, c.transcript_status, c.retention_until, c.cost_cents
          FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id
          WHERE ${where} ORDER BY c.requested_at DESC, c.id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -211,7 +215,7 @@ export class VoiceService implements OnModuleInit {
     const row = (
       await db.query(
         `SELECT c.id, c.lead_id, l.name AS lead_name, l.phone AS lead_phone, c.direction, c.status, c.failure_reason, c.requested_at,
-                c.started_at, c.answered_at, c.ended_at, c.duration_sec, (c.recording_url_ref IS NOT NULL) AS has_recording,
+                c.started_at, c.answered_at, c.ended_at, c.duration_sec, (c.recording_url_ref IS NOT NULL OR c.audio_key_enc IS NOT NULL) AS has_recording, c.mode,
                 c.recording_consent, c.consent_basis, c.announcement_version, c.recording_announced_at, c.recording_deleted_at,
                 c.transcript_status, c.retention_until, c.cost_cents
          FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id WHERE c.id = $1 AND c.tenant = $2`,
@@ -413,17 +417,31 @@ export class VoiceService implements OnModuleInit {
     try { await this.telephony.deleteRecording(ref) } catch { this.log.error('Falha ao descartar gravação no provedor (apagar manualmente)') }
   }
 
+  /** Áudio de onde ele estiver: nosso storage (importado, cifrado) ou o provedor de telefonia. */
+  private async loadAudio(call: { recording_url_ref: string | null; audio_key_enc?: string | null; audio_mime?: string | null }) {
+    if (!call.audio_key_enc) return this.telephony.fetchRecordingAudio(this.crypto.decrypt(call.recording_url_ref!))
+    const sealed = await this.storage.get(this.crypto.decrypt(call.audio_key_enc))
+    return { audio: this.crypto.decryptBytes(sealed), mime: call.audio_mime ?? 'audio/mpeg' }
+  }
+
   /** Baixa o áudio de forma transitória, transcreve e guarda os segmentos criptografados. Nunca loga conteúdo. */
   async transcribe(callId: string, db: Db = this.pg): Promise<'done' | 'failed' | 'skipped'> {
-    const call = (await db.query(`SELECT id, recording_url_ref, transcript_status FROM horizon_agent.voice_calls WHERE id = $1`, [callId])).rows[0]
-    if (!call?.recording_url_ref || call.transcript_status === 'done') return 'skipped'
+    const call = (await db.query(`SELECT id, recording_url_ref, audio_key_enc, audio_mime, transcript_status FROM horizon_agent.voice_calls WHERE id = $1`, [callId])).rows[0]
+    if (!(call?.recording_url_ref || call?.audio_key_enc) || call.transcript_status === 'done') return 'skipped'
     if (!this.stt.status().ready) {
       await db.query(`UPDATE horizon_agent.voice_calls SET transcript_status = 'disabled' WHERE id = $1`, [callId])
       return 'skipped'
     }
     try {
-      const { audio, mime } = await this.telephony.fetchRecordingAudio(this.crypto.decrypt(call.recording_url_ref))
+      const { audio, mime } = await this.loadAudio(call)
       const out = await this.stt.transcribe(audio, { mime, language: 'pt' })
+      // O titular pode ter sido eliminado ou anonimizado enquanto o provedor transcrevia: então nada é guardado.
+      const alive = await db.query(
+        `SELECT 1 FROM horizon_agent.voice_calls c JOIN horizon_agent.leads l ON l.id = c.lead_id
+         WHERE c.id = $1 AND l.anonymized_at IS NULL AND (c.recording_url_ref IS NOT NULL OR c.audio_key_enc IS NOT NULL)`,
+        [callId],
+      )
+      if (!alive.rowCount) return 'skipped'
       const flag = flagSensitive(out.segments.map((s) => s.text).join(' '))
       await db.query(
         `INSERT INTO horizon_agent.voice_transcripts (call_id, segments_enc, language, provider, contains_sensitive) VALUES ($1, $2, $3, $4, $5)
@@ -441,12 +459,19 @@ export class VoiceService implements OnModuleInit {
   }
 
   // ───────────── LGPD: ganchos de titular e retenção ─────────────
-  /** Apaga a gravação no provedor e zera a referência. Lança se não conseguir (fail closed). */
-  private async deleteRecordings(rows: { id: string; recording_url_ref: string }[], db: Db) {
+  /** Apaga a gravação onde ela estiver (provedor e/ou nosso storage) e zera a referência. Lança se não conseguir (fail closed). */
+  private async deleteRecordings(rows: RecordingRow[], db: Db) {
     let deleted = 0
     for (const r of rows) {
-      await this.telephony.deleteRecording(this.crypto.decrypt(r.recording_url_ref))
-      await db.query(`UPDATE horizon_agent.voice_calls SET recording_url_ref = NULL, recording_deleted_at = now() WHERE id = $1`, [r.id])
+      if (r.recording_url_ref) {
+        await this.telephony.deleteRecording(this.crypto.decrypt(r.recording_url_ref))
+        await db.query(`UPDATE horizon_agent.voice_calls SET recording_url_ref = NULL, recording_deleted_at = now() WHERE id = $1`, [r.id])
+      }
+      if (r.audio_key_enc) {
+        await this.storage.delete(this.crypto.decrypt(r.audio_key_enc))
+        // o hash também sai: é derivado da voz da pessoa
+        await db.query(`UPDATE horizon_agent.voice_calls SET audio_key_enc = NULL, audio_sha256 = NULL, audio_deleted_at = now() WHERE id = $1`, [r.id])
+      }
       deleted++
     }
     return deleted
@@ -454,13 +479,13 @@ export class VoiceService implements OnModuleInit {
 
   subjectHook(): SubjectDataHook {
     const withRefs = async (leadId: string, db: Db) =>
-      (await db.query(`SELECT id, recording_url_ref FROM horizon_agent.voice_calls WHERE lead_id = $1 AND recording_url_ref IS NOT NULL`, [leadId])).rows
+      (await db.query(`SELECT id, recording_url_ref, audio_key_enc FROM horizon_agent.voice_calls WHERE lead_id = $1 AND (recording_url_ref IS NOT NULL OR audio_key_enc IS NOT NULL)`, [leadId])).rows
     return {
       name: 'voice',
       exportLead: async (leadId, db) => {
         const calls = (
           await db.query(
-            `SELECT id, direction, status, requested_at, started_at, answered_at, ended_at, duration_sec, (recording_url_ref IS NOT NULL) AS has_recording,
+            `SELECT id, direction, status, requested_at, started_at, answered_at, ended_at, duration_sec, (recording_url_ref IS NOT NULL OR audio_key_enc IS NOT NULL) AS has_recording, mode,
                     recording_consent, consent_basis, announcement_version, transcript_status, retention_until
              FROM horizon_agent.voice_calls WHERE lead_id = $1 ORDER BY requested_at`,
             [leadId],
@@ -485,8 +510,8 @@ export class VoiceService implements OnModuleInit {
       purgeExpired: async (now, _ctx, db) => {
         const exp = (
           await db.query(
-            `SELECT id, recording_url_ref FROM horizon_agent.voice_calls
-             WHERE tenant = $1 AND recording_url_ref IS NOT NULL AND retention_until < $2 ORDER BY retention_until LIMIT 200`,
+            `SELECT id, recording_url_ref, audio_key_enc FROM horizon_agent.voice_calls
+             WHERE tenant = $1 AND (recording_url_ref IS NOT NULL OR audio_key_enc IS NOT NULL) AND retention_until < $2 ORDER BY retention_until LIMIT 200`,
             [voiceEnv.tenant(), now],
           )
         ).rows

@@ -36,11 +36,14 @@ d('Voz (banco real, com rollback)', () => {
   let deleted: string[]
   let deleteFails = false
   let sttOn = true
+  let sidSeq = 0
   const saved = { ...process.env }
   const db = () => client as any
 
   const telephony = (): TelephonyAdapter => {
-    const real = new TwilioTelephony(async () => ({ ok: true, status: 201, json: async () => ({ sid: SID, status: 'queued' }) }))
+    // Cada ligação tem um SID próprio, como no provedor real: o banco proíbe repetir. A primeira do teste usa SID.
+    const nextSid = () => (sidSeq++ === 0 ? SID : 'CA' + String(sidSeq).padStart(32, '0'))
+    const real = new TwilioTelephony(async () => ({ ok: true, status: 201, json: async () => ({ sid: nextSid(), status: 'queued' }) }))
     return Object.assign(Object.create(real), {
       deleteRecording: async (ref: string) => { if (deleteFails) throw new Error('falha'); deleted.push(ref) },
       fetchRecordingAudio: async () => ({ audio: Buffer.from('audio'), mime: 'audio/mpeg' }),
@@ -67,7 +70,7 @@ d('Voz (banco real, com rollback)', () => {
 
   beforeEach(async () => {
     await client.query('BEGIN')
-    deleted = []; deleteFails = false; sttOn = true
+    deleted = []; deleteFails = false; sttOn = true; sidSeq = 0
     crypto = new CryptoService()
     audit = new AuditService(client as any)
     consents = new ConsentService(client as any, audit)

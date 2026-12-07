@@ -6,6 +6,7 @@ export const TELEPHONY = Symbol('VOICE_TELEPHONY')
 export const TTS = Symbol('VOICE_TTS')
 export const STT = Symbol('VOICE_STT')
 export const DNC_CHECKER = Symbol('VOICE_DNC_CHECKER')
+export const RECORDING_STORAGE = Symbol('VOICE_RECORDING_STORAGE')
 
 /**
  * Verificador de "Não Perturbe" plugável (lista própria, cadastro externo, etc.).

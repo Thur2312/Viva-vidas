@@ -15,6 +15,9 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'crypt
  * Sem chave, falha FECHADO (lança erro claro), exceto com NODE_ENV=test, onde vira passagem direta.
  */
 const PREFIX = 'enc:v'
+/** Cabeçalho de arquivo cifrado: marca (4) | versão da chave (2) | iv (12) | tag (16) | cifrado. */
+const FILE_MAGIC = Buffer.from('HZE1')
+const FILE_HEADER = 34
 
 export function parseKey(b64: string | undefined, name: string): Buffer {
   const key = Buffer.from((b64 ?? '').trim(), 'base64')
@@ -72,6 +75,27 @@ export class CryptoService {
     const d = createDecipheriv('aes-256-gcm', this.keyFor(Number(m[1])), raw.subarray(0, 12))
     d.setAuthTag(raw.subarray(12, 28))
     return Buffer.concat([d.update(raw.subarray(28)), d.final()]).toString('utf8')
+  }
+
+  /** Mesma proteção de `encrypt`, para arquivos (ex.: áudio), sem o custo do base64. */
+  encryptBytes(plain: Buffer): Buffer {
+    if (this.passthrough) return plain
+    this.assertReady()
+    const version = Buffer.alloc(2)
+    version.writeUInt16BE(this.currentVersion)
+    const iv = randomBytes(12)
+    const c = createCipheriv('aes-256-gcm', this.keyFor(this.currentVersion), iv)
+    const ct = Buffer.concat([c.update(plain), c.final()])
+    return Buffer.concat([FILE_MAGIC, version, iv, c.getAuthTag(), ct])
+  }
+
+  /** Ao contrário de `decrypt`, não aceita conteúdo sem cabeçalho: arquivo em claro é erro. */
+  decryptBytes(stored: Buffer): Buffer {
+    if (this.passthrough) return stored
+    if (stored.length < FILE_HEADER || !stored.subarray(0, 4).equals(FILE_MAGIC)) throw new Error('Arquivo criptografado malformado')
+    const d = createDecipheriv('aes-256-gcm', this.keyFor(stored.readUInt16BE(4)), stored.subarray(6, 18))
+    d.setAuthTag(stored.subarray(18, FILE_HEADER))
+    return Buffer.concat([d.update(stored.subarray(FILE_HEADER)), d.final()])
   }
 
   /**

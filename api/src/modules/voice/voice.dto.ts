@@ -7,6 +7,20 @@ export class PlaceCallDto {
   @IsUUID() leadId!: string
 }
 
+/** Campos que acompanham o arquivo no envio `multipart/form-data` (todos chegam como texto). */
+export class ImportRecordingDto {
+  @IsUUID() leadId!: string
+  /** Quem importa declara que o lead foi avisado de que a conversa era gravada. */
+  @IsIn(['true'], { message: 'Confirme que o contato foi avisado da gravação.' }) recordingNoticeConfirmed!: string
+  /** Quando a conversa aconteceu. Vazio = agora. */
+  @IsOptional() @IsISO8601() recordedAt?: string
+}
+
+export class AnalysisQuery {
+  /** Identificador do falante que é o lead, como veio na transcrição. */
+  @IsOptional() @IsString() @MaxLength(40) leadSpeaker?: string
+}
+
 export class ListCallsQuery {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) page?: number
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize?: number
