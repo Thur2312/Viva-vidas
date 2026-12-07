@@ -21,6 +21,7 @@ const GET_ROUTES: Route[] = [
   { re: /^voice\/calls$/, params: ["page", "pageSize", "status", "from", "to", "leadId"], base: "/voice" },
   { re: new RegExp(`^voice/calls/${UUID}$`), params: [], base: "/voice" },
   { re: /^voice\/settings$/, params: [], base: "/voice" },
+  { re: new RegExp(`^voice/leads/${UUID}/contact-blocks$`), params: [], base: "/voice" },
   { re: /^broadcasts$/, params: [] },
   { re: /^broadcasts\/templates$/, params: ["refresh"] },
   { re: /^broadcasts\/number-health$/, params: [] },
@@ -43,6 +44,9 @@ const POST_ROUTES: Route[] = [
   { re: /^whatsapp\/connection\/official$/, params: [] },
   { re: /^calendar\/book$/, params: [] },
   { re: /^voice\/calls$/, params: [], base: "/voice" },
+  // Pausa/bloqueio de ligações (o papel é conferido de novo no backend: registrar = gestor, desfazer = dono).
+  { re: /^voice\/contact-blocks$/, params: [], base: "/voice" },
+  { re: new RegExp(`^voice/contact-blocks/${UUID}/(notice-sent|revoke)$`), params: [], base: "/voice" },
   { re: /^broadcasts$/, params: [] },
   { re: /^broadcasts\/templates$/, params: [] },
   { re: new RegExp(`^broadcasts/${UUID}/(audience/preview|start|pause|resume|cancel)$`), params: [] },
@@ -95,7 +99,7 @@ const slow = (path: string) => path === "agent/test" || path === "playbook/impor
 type Method = "POST" | "PATCH" | "PUT";
 
 const passthrough = (path: string, status: number) =>
-  status === 422 || status === 503 || (path.startsWith("calendar/") && [400, 403, 404, 409, 502].includes(status)) || (path === "crm/retry-dead" && status === 403) || (path.startsWith("broadcasts") && [400, 403, 409].includes(status)) || (path === "voice/settings" && [400, 403].includes(status)) || (isPlaybook(path) && [400, 403, 409, 413, 422].includes(status)) || (path.startsWith("config/") && [400, 403].includes(status)) || (path === "agent/test" && [400, 403].includes(status)) || (path === "whatsapp/connection/official" && [400, 403].includes(status));
+  status === 422 || status === 503 || (path.startsWith("calendar/") && [400, 403, 404, 409, 502].includes(status)) || (path === "crm/retry-dead" && status === 403) || (path.startsWith("broadcasts") && [400, 403, 409].includes(status)) || (path === "voice/settings" && [400, 403].includes(status)) || (path.startsWith("voice/contact-blocks") && [400, 403, 404, 409].includes(status)) || (isPlaybook(path) && [400, 403, 409, 413, 422].includes(status)) || (path.startsWith("config/") && [400, 403].includes(status)) || (path === "agent/test" && [400, 403].includes(status)) || (path === "whatsapp/connection/official" && [400, 403].includes(status));
 
 function mutate(method: Method, routes: Route[]) {
   return (req: Request, ctx: { params: Promise<{ path: string[] }> }) =>

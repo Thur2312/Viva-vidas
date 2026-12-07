@@ -44,7 +44,8 @@ function LeadCard({ l, hide, onOpen }: { l: LeadRow; hide: boolean; onOpen: (id:
           </div>
           {l.score !== null && l.score !== undefined && <ScoreDot score={toNum(l.score)} />}
         </div>
-        {l.last_message && <p className={`mt-2 line-clamp-2 text-sm ${hide ? "sensitive" : ""}`}>{l.last_message}</p>}
+        {/* sempre duas linhas de altura: os cards ficam alinhados entre as colunas */}
+        <p className={`mt-2 line-clamp-2 min-h-[2.5rem] text-sm ${hide ? "sensitive" : ""}`}>{l.last_message}</p>
         {l.opt_out && <p className="mt-2 inline-block rounded-[2px] bg-bad/15 px-2 py-0.5 text-xs font-semibold text-bad">Não contatar</p>}
         <div className="mt-3 flex items-center justify-between gap-2 text-xs text-mute">
           <span className="truncate" title={l.source ?? undefined}>{l.source ?? "Origem não informada"}</span>

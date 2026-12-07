@@ -42,8 +42,15 @@ export class ContactBlockService {
     return { ...row, notice: noticeText({ name: lead.name, until, contact: process.env.VOICE_NOTICE_CONTACT }) }
   }
 
+  /** O texto do aviso volta enquanto não for marcado como enviado, para não se perder ao fechar a tela. */
   async list(leadId: string, db: Db = this.pg) {
-    return (await db.query(`SELECT ${COLUMNS} FROM horizon_agent.contact_blocks WHERE lead_id = $1 AND tenant = $2 ORDER BY created_at DESC LIMIT 100`, [leadId, voiceEnv.tenant()])).rows
+    const rows = (await db.query(`SELECT ${COLUMNS} FROM horizon_agent.contact_blocks WHERE lead_id = $1 AND tenant = $2 ORDER BY created_at DESC LIMIT 100`, [leadId, voiceEnv.tenant()])).rows
+    if (!rows.length) return rows
+    const lead = (await db.query(`SELECT name FROM horizon_agent.leads WHERE id = $1 AND tenant = $2`, [leadId, voiceEnv.tenant()])).rows[0]
+    return rows.map((r: any) => ({
+      ...r,
+      notice: r.notice_sent_at || r.revoked_at ? null : noticeText({ name: lead?.name, until: r.until, contact: process.env.VOICE_NOTICE_CONTACT }),
+    }))
   }
 
   /** Quem enviou o aviso fica registrado; marcar de novo não sobrescreve o primeiro envio. */
