@@ -6,6 +6,7 @@ import { ErrorState, Skeleton } from "./Block";
 import { LeadConversation } from "./conversas/LeadConversation";
 import { BookMeeting } from "./integracoes/BookMeeting";
 import { ContactBlocks } from "./voz/ContactBlocks";
+import { Recordings } from "./voz/Recordings";
 import { usePrivacy } from "./Providers";
 import { ScoreDot } from "./ui";
 import { dateTime } from "@/lib/format";
@@ -125,6 +126,8 @@ export function LeadDrawer({ leadId, onClose }: { leadId: string; onClose: () =>
               </section>
 
               <ContactBlocks leadId={leadId} optOut={optOut} anonymized={!!lead.anonymized_at} />
+
+              <Recordings leadId={leadId} canImport={!optOut && !lead.anonymized_at} />
 
               <BookMeeting leadId={leadId} blocked={optOut} alreadyBooked={d.events.some((e) => (e as Obj).type === "reuniao_marcada")} />
 
