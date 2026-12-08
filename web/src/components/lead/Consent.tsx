@@ -17,7 +17,7 @@ type Grant = { legalBasis: Basis; source: string };
 const MESSAGES: ActionMessages = {
   network: "Sem conexão com o servidor. Nada foi alterado.",
   fallback: "Não foi possível salvar agora.",
-  byStatus: { 401: "Sessão expirada.", 403: "Seu perfil não permite esta ação." },
+  byStatus: { 401: "Sessão expirada.", 403: "Seu perfil não permite esta ação.", 409: "Este contato não pode receber autorização (pediu para sair ou foi anonimizado)." },
 };
 
 // Demonstração (sem API): guarda só na memória da aba, separado por lead.

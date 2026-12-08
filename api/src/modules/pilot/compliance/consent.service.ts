@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Optional } from '@nestjs/common'
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common'
 import { Db, PgService } from '../pg.service'
 import { AuditService, RequestCtx, SYSTEM_CTX } from './audit.service'
 
@@ -68,6 +68,20 @@ export class ConsentService {
       db,
     )
     return { ...ins.rows[0], created: true }
+  }
+
+  /**
+   * Registro manual pelo painel: recusa lead de outro cliente, anonimizado ou que pediu para sair.
+   * A entrada automática (`upsertLead`) já tem as próprias travas e continua usando `grant`.
+   */
+  async grantFromPanel(leadId: string, input: GrantInput, ctx: RequestCtx, db: Db = this.pg) {
+    const tenant = process.env.PILOT_TENANT || 'alberto'
+    const r = await db.query(`SELECT opt_out, anonymized_at FROM horizon_agent.leads WHERE id = $1 AND tenant = $2`, [leadId, tenant])
+    const lead = r.rows[0]
+    if (!lead) throw new NotFoundException('Lead não encontrado')
+    if (lead.opt_out) throw new ConflictException('Este contato pediu para não ser procurado. Não é possível registrar autorização.')
+    if (lead.anonymized_at) throw new ConflictException('Este contato foi anonimizado. Não é possível registrar autorização.')
+    return this.grant(leadId, input, ctx, db)
   }
 
   async revoke(leadId: string, purpose: Purpose, reason = 'solicitacao_titular', ctx: RequestCtx = SYSTEM_CTX, db: Db = this.pg) {
