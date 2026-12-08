@@ -4,6 +4,7 @@ import { Eye, EyeOff, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ErrorState, Skeleton } from "./Block";
 import { LeadConversation } from "./conversas/LeadConversation";
+import { Consent } from "./lead/Consent";
 import { BookMeeting } from "./integracoes/BookMeeting";
 import { ContactBlocks } from "./voz/ContactBlocks";
 import { Recordings } from "./voz/Recordings";
@@ -123,6 +124,7 @@ export function LeadDrawer({ leadId, onClose }: { leadId: string; onClose: () =>
                   <dt className="text-mute">Contato</dt><dd>{optOut ? "Não contatar (opt-out registrado)" : "Permitido"}</dd>
                   {consent && (<><dt className="text-mute">Consentimento</dt><dd>{consent}</dd></>)}
                 </dl>
+                <Consent leadId={leadId} blocked={optOut || !!lead.anonymized_at} />
               </section>
 
               <ContactBlocks leadId={leadId} optOut={optOut} anonymized={!!lead.anonymized_at} />
