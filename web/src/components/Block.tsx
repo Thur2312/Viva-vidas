@@ -17,7 +17,7 @@ export function TopProgress() {
 }
 
 export function Skeleton({ className = "h-32" }: { className?: string }) {
-  return <div aria-hidden="true" className={`animate-pulse rounded-xl bg-ink/10 ${className}`} />;
+  return <div aria-hidden="true" className={`motion-safe:animate-pulse rounded-xl bg-ink/10 ${className}`} />;
 }
 
 export function ErrorState({ error, onRetry, compact = false }: { error: unknown; onRetry?: () => void; compact?: boolean }) {
