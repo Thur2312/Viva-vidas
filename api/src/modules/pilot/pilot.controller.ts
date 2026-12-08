@@ -101,7 +101,7 @@ export class PilotController {
 
   @NoTenant() @Roles('manager') @Post('leads/:id/consents')
   grantConsent(@Param('id', ParseUUIDPipe) id: string, @Body() dto: ConsentDto, @Req() req: any) {
-    return this.consents.grant(id, dto, requestCtx(req))
+    return this.consents.grantFromPanel(id, dto, requestCtx(req))
   }
 
   @NoTenant() @Roles('manager') @Post('leads/:id/consents/revoke')
