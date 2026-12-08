@@ -32,7 +32,8 @@ export type LeadRow = {
   phone: string | null;
   stage: string;
   score: number | string | null;
-  source: string | null;
+  /** A API devolve o objeto guardado no banco (jsonb); a demonstração usa texto pronto. Mostrar com sourceLabel. */
+  source: string | Record<string, unknown> | null;
   opt_out: boolean | null;
   created_at: string;
   last_message: string | null;

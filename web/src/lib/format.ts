@@ -25,3 +25,11 @@ export const dateTime = (iso: unknown): string => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 };
+
+/** Origem do lead em uma linha. Nunca devolve objeto: o React derruba a página ao tentar desenhar um. */
+export function sourceLabel(source: unknown): string {
+  if (typeof source === "string") return source || "Origem não informada";
+  const o = (source ?? {}) as Record<string, unknown>;
+  const parts = [o.campaign_name, o.ad_name ?? o.ad_headline].filter((v): v is string => typeof v === "string" && !!v);
+  return parts.join(" · ") || "Origem não informada";
+}

@@ -10,7 +10,7 @@ import { RangePicker } from "@/components/RangePicker";
 import { PageHeader, ScoreDot } from "@/components/ui";
 import { useCampaigns, useOverview, useStageLeads } from "@/lib/hooks";
 import { useRangeState } from "@/lib/range";
-import { num, pct, ratio, relTime } from "@/lib/format";
+import { num, pct, ratio, relTime, sourceLabel } from "@/lib/format";
 import { STAGES, STAGE_META, toNum, type LeadRow, type Stage } from "@/lib/types";
 
 function useDebounced<T>(v: T, ms: number) {
@@ -48,7 +48,7 @@ function LeadCard({ l, hide, onOpen }: { l: LeadRow; hide: boolean; onOpen: (id:
         <p className={`mt-2 line-clamp-2 min-h-[2.5rem] text-sm ${hide ? "sensitive" : ""}`}>{l.last_message}</p>
         {l.opt_out && <p className="mt-2 inline-block rounded-[2px] bg-bad/15 px-2 py-0.5 text-xs font-semibold text-bad">Não contatar</p>}
         <div className="mt-3 flex items-center justify-between gap-2 text-xs text-mute">
-          <span className="truncate" title={l.source ?? undefined}>{l.source ?? "Origem não informada"}</span>
+          <span className="truncate" title={sourceLabel(l.source)}>{sourceLabel(l.source)}</span>
           {idle !== null ? (
             <span className="inline-flex shrink-0 items-center gap-1.5 font-semibold text-sinal"><i className="h-1.5 w-1.5 rounded-full bg-sinal" aria-hidden="true" />Parado há {idle} d</span>
           ) : (
